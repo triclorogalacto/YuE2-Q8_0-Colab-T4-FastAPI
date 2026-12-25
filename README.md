@@ -1,12 +1,13 @@
 # AI Music & Cover Studio — Google Colab T4 (FastAPI Mobile UI + Pinggy)
 
-Bộ 5 notebook **1 cell duy nhất** chạy mượt trên **Google Colab Free T4 GPU** (4 bản dùng giao diện **FastAPI Mobile Web UI** + **Pinggy Tunnel**, 1 bản dùng **Gradio UI gốc** kèm 5Hz LM).
+Bộ 6 notebook **1 cell duy nhất** chạy mượt trên **Google Colab Free T4 GPU** (5 bản dùng giao diện **FastAPI Mobile Web UI** + **Pinggy Tunnel**, 1 bản dùng **Gradio UI gốc** kèm 5Hz LM).
 
 ## Mở trực tiếp trên Google Colab
 
 | Notebook | Mô tả | Mở Colab |
 |---|---|---|
-| **`ACE_Step_1_5_ComfyUI_T4_FastAPI.ipynb`** | **ACE-Step 1.5 chạy trên ComfyUI chính chủ** (4 file split `Comfy-Org`, kèm **5Hz LM 1.7B**, hỗ trợ `text2music` + `cover` qua `ReferenceTimbreAudio`, **tự xả RAM/VRAM `/free`**) | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/triclorogalacto/YuE2-Q8_0-Colab-T4-FastAPI/blob/main/ACE_Step_1_5_ComfyUI_T4_FastAPI.ipynb) |
+| **`Vocal_MIDI_Studio_Colab_T4.ipynb`** | **Hướng 2 (Khuyên dùng cho Cover Việt chuẩn melody)**: `Demucs` tách Beat/Vocal gốc + **`openvpi/GAME-1.0-large`** trích MIDI giọng hát + tự gắn lời Việt ra `.mid` & `.ust` (**ACE Studio / SynthV / OpenUtau**) + nghe thử MIDI/Beat + **Tab Trộn nhạc** | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/triclorogalacto/YuE2-Q8_0-Colab-T4-FastAPI/blob/main/Vocal_MIDI_Studio_Colab_T4.ipynb) |
+| **`ACE_Step_1_5_ComfyUI_T4_FastAPI.ipynb`** | ACE-Step 1.5 chạy trên ComfyUI chính chủ (4 file split `Comfy-Org`, kèm **5Hz LM 1.7B**, hỗ trợ `text2music` + `cover` qua `ReferenceTimbreAudio`, **tự xả RAM/VRAM `/free`**) | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/triclorogalacto/YuE2-Q8_0-Colab-T4-FastAPI/blob/main/ACE_Step_1_5_ComfyUI_T4_FastAPI.ipynb) |
 | **`ACE_Step_1_5_Chucky_Gradio_T4.ipynb`** | ACE-Step 1.5 Gradio UI gốc (theo AI With Chucky), **bật sẵn 5Hz LM** (`backend=pt`, `eager` attention, `acestep-v15-turbo`), link `gradio.live` | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/triclorogalacto/YuE2-Q8_0-Colab-T4-FastAPI/blob/main/ACE_Step_1_5_Chucky_Gradio_T4.ipynb) |
 | **`ACE_Step_1_5_Colab_T4_FastAPI.ipynb`** | ACE-Step 1.5 (`acestep-v15-sft`), hỗ trợ `cover` + `text2music` tiếng Việt (`vi`), chạy `torch.float32` ổn định trên T4 | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/triclorogalacto/YuE2-Q8_0-Colab-T4-FastAPI/blob/main/ACE_Step_1_5_Colab_T4_FastAPI.ipynb) |
 | **`Cover_Vi_Demucs_SeedVC_Colab_T4.ipynb`** | Pipeline `Demucs` (tách beat/vocal) + `YuE2` (tự tạo vocal Việt) + `Seed-VC` (đổi màu giọng) + `ffmpeg` mix | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/triclorogalacto/YuE2-Q8_0-Colab-T4-FastAPI/blob/main/Cover_Vi_Demucs_SeedVC_Colab_T4.ipynb) |
@@ -19,6 +20,7 @@ Bộ 5 notebook **1 cell duy nhất** chạy mượt trên **Google Colab Free T
 4. Nhấn link **Mở Web UI** (`https://....free.pinggy.link` hoặc `https://....gradio.live`) hiện ra ở cuối cell.
 
 ## Cấu trúc mã nguồn
+- `Vocal_MIDI_Studio_Colab_T4.ipynb` / `midi_app.py` / `midi_index.html` — Tách Beat/Vocal (`Demucs`) + Trích MIDI (`openvpi/GAME`) + Gắn lời Việt (`.mid`/`.ust`) + Trộn nhạc studio
 - `ACE_Step_1_5_ComfyUI_T4_FastAPI.ipynb` / `acestep_comfy_app.py` / `acestep_comfy_index.html` — ACE-Step 1.5 trên ComfyUI (native nodes + 5Hz LM + auto `/free`)
 - `ACE_Step_1_5_Chucky_Gradio_T4.ipynb` — ACE-Step 1.5 Gradio UI gốc (5Hz LM, `pt`, T4-safe)
 - `ACE_Step_1_5_Colab_T4_FastAPI.ipynb` / `acestep_app.py` / `acestep_index.html` — ACE-Step 1.5 Studio

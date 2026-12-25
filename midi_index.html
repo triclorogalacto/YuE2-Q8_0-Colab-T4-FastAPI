@@ -1,0 +1,494 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0d13" />
+  <title>Vocal + Beat + MIDI Studio (Hướng 2)</title>
+  <style>
+    :root {
+      --bg: #0b0d13; --surface: #141824; --surface-2: #1c2233; --border: #2a3248;
+      --text: #f3f6fc; --muted: #94a0ba; --pink: #ec4899; --purple: #7c5cff;
+      --cyan: #22d3ee; --ok: #22c55e; --err: #ef4444; --warn: #f59e0b; --nav-h: 56px;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%; height: 100dvh;
+      overflow: hidden; overscroll-behavior: none;
+      background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+    }
+    body { position: fixed; inset: 0; display: flex; flex-direction: column; }
+    header {
+      flex: 0 0 auto; z-index: 40;
+      background: rgba(11,13,19,.96); backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border);
+      padding: calc(6px + env(safe-area-inset-top)) 12px 6px;
+    }
+    .h-in { max-width: 1200px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .ico-box { width: 30px; height: 30px; border-radius: 9px; background: linear-gradient(135deg, var(--cyan), var(--purple)); display: grid; place-items: center; font-size: 15px; flex-shrink: 0; }
+    .b-title { font-weight: 700; font-size: 14px; line-height: 1.1; }
+    .b-sub { font-size: 10.5px; color: var(--muted); display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); flex-shrink: 0; }
+    .dot.ok { background: var(--ok); }
+    .dot.err { background: var(--err); }
+    main {
+      flex: 1 1 auto; min-height: 0;
+      width: 100%; max-width: 1200px; margin: 0 auto;
+      overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
+      padding: 8px 10px 14px;
+    }
+    .view { display: none; }
+    .view.active { display: block; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 13px; padding: 11px; margin-bottom: 9px; }
+    .card-title { font-size: 13px; font-weight: 700; margin: 0 0 6px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .hint { font-size: 11.5px; color: var(--muted); line-height: 1.4; margin: 0 0 7px; }
+    label { display: block; font-size: 11.5px; color: var(--muted); margin: 8px 0 4px; }
+    select, textarea, input[type="file"] {
+      width: 100%; background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 10px; padding: 8px 10px; font-size: 16px; font-family: inherit; outline: none;
+    }
+    textarea { resize: vertical; line-height: 1.4; }
+    input[type="file"] { font-size: 12.5px; padding: 7px; }
+    input[type="file"]::file-selector-button {
+      border: 1px solid var(--border); border-radius: 7px; background: #263047; color: #fff;
+      padding: 6px 10px; margin-right: 8px; font-weight: 600; cursor: pointer;
+    }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .btn {
+      border: 0; border-radius: 11px; min-height: 42px; padding: 9px 12px; font-size: 14px; font-weight: 700;
+      color: #fff; background: var(--surface-2); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; text-decoration: none;
+    }
+    .btn:disabled { opacity: .45; cursor: not-allowed; }
+    .btn-primary { width: 100%; background: linear-gradient(135deg, var(--pink), var(--purple)); }
+    .btn-cyan { background: #0e7490; }
+    .btn-green { background: #15803d; }
+    .btn-outline { background: transparent; border: 1px solid var(--border); color: var(--muted); }
+    .btn-danger { background: #b91c1c; }
+    .btn-sm { min-height: 33px; padding: 5px 9px; font-size: 11.5px; border-radius: 9px; }
+    .pill { display: inline-block; padding: 4px 9px; border-radius: 999px; background: rgba(34,211,238,.12); border: 1px solid rgba(34,211,238,.35); color: var(--cyan); font-size: 11.5px; margin-top: 6px; word-break: break-word; }
+    .bar-wrap { width: 100%; height: 9px; border-radius: 999px; background: #0d111a; border: 1px solid var(--border); overflow: hidden; margin: 6px 0; }
+    .bar { height: 100%; width: 0%; background: linear-gradient(90deg, var(--cyan), var(--pink)); transition: width .25s; }
+    pre.logs { background: #080a0f; border: 1px solid var(--border); border-radius: 10px; padding: 9px; min-height: 150px; max-height: 280px; overflow: auto; font-size: 11px; color: #b7c3da; margin: 0; white-space: pre-wrap; word-break: break-word; }
+    .track { background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; padding: 10px; margin-bottom: 9px; }
+    .track-meta { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); margin-bottom: 4px; gap: 6px; flex-wrap: wrap; }
+    .dl-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 7px; }
+    audio { width: 100%; height: 34px; margin: 4px 0; }
+    .lbl-mini { font-size: 11px; color: var(--cyan); font-weight: 600; margin-top: 5px; }
+    nav.bottom-nav {
+      flex: 0 0 auto; z-index: 50;
+      height: calc(var(--nav-h) + env(safe-area-inset-bottom));
+      padding-bottom: env(safe-area-inset-bottom);
+      background: rgba(14,17,26,.98); backdrop-filter: blur(16px);
+      border-top: 1px solid var(--border);
+      display: grid; grid-template-columns: repeat(3, 1fr);
+    }
+    .nav-btn { border: 0; background: transparent; color: var(--muted); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 10.5px; font-weight: 600; cursor: pointer; position: relative; }
+    .nav-btn .ico { font-size: 18px; line-height: 1; }
+    .nav-btn.active { color: #fff; }
+    .nav-btn.active::before { content: ""; position: absolute; top: 0; width: 32px; height: 2.5px; border-radius: 0 0 4px 4px; background: linear-gradient(90deg, var(--cyan), var(--purple)); }
+    .toast {
+      position: fixed; left: 50%; bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + 10px); transform: translateX(-50%);
+      background: #1e293b; border: 1px solid var(--cyan); color: #fff; padding: 8px 13px; border-radius: 10px; font-size: 12.5px; display: none; z-index: 60; max-width: calc(100vw - 24px);
+    }
+    @media (min-width: 960px) {
+      nav.bottom-nav { display: none; }
+      main { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; padding: 14px; align-items: start; }
+      .view { display: block !important; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="h-in">
+      <div class="brand">
+        <div class="ico-box">🎹</div>
+        <div>
+          <div class="b-title">Vocal + Beat + MIDI Studio</div>
+          <div class="b-sub"><span id="dot" class="dot"></span><span id="srvText">Đang kiểm tra...</span></div>
+        </div>
+      </div>
+      <button id="btnFree" class="btn btn-outline btn-sm">🧹 Xả RAM</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- TAB 1: TÁCH BEAT/VOCAL & XUẤT MIDI -->
+    <section id="view-extract" class="view active">
+      <div class="card">
+        <div class="card-title">1. Tải bài hát gốc (Nhạc Trung / bất kỳ)</div>
+        <p class="hint">Hệ thống dùng <b>Demucs</b> tách beat gốc 100% + <b>GAME AI</b> trích MIDI giai điệu chuẩn cho <b>ACE Studio / Synthesizer V / OpenUtau (DiffSinger)</b>.</p>
+        <input id="srcFile" type="file" accept="audio/*" />
+        <div id="srcBadge" class="pill" style="display:none;"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">2. Tùy chọn tách MIDI & Gắn lời Việt</div>
+        <div class="grid-2">
+          <div>
+            <label for="lang">Ngôn ngữ bài gốc</label>
+            <select id="lang">
+              <option value="zh" selected>Tiếng Trung (zh)</option>
+              <option value="en">English (en)</option>
+              <option value="ja">日本語 (ja)</option>
+              <option value="ko">한국어 (ko)</option>
+              <option value="auto">Tự động (Universal)</option>
+            </select>
+          </div>
+          <div>
+            <label for="demucs">Model tách Vocal</label>
+            <select id="demucs">
+              <option value="htdemucs" selected>htdemucs (Nhanh · Sạch)</option>
+              <option value="htdemucs_ft">htdemucs_ft (Cực sạch · Chậm hơn)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div>
+            <label for="segTh">Độ nhạy chia nốt</label>
+            <select id="segTh">
+              <option value="0.15">0.15 (Chi tiết nhiều nốt luyến)</option>
+              <option value="0.2" selected>0.20 (Cân bằng · Khuyên dùng)</option>
+              <option value="0.3">0.30 (Gọn, ít nốt vụn)</option>
+            </select>
+          </div>
+          <div>
+            <label for="nsteps">Độ mịn GAME (Steps)</label>
+            <select id="nsteps">
+              <option value="4">4 (Nhanh)</option>
+              <option value="8" selected>8 (Chuẩn · Khuyên dùng)</option>
+              <option value="16">16 (Chính xác tối đa)</option>
+            </select>
+          </div>
+        </div>
+
+        <label for="bpmOv">BPM xuất MIDI</label>
+        <select id="bpmOv">
+          <option value="0" selected>Tự động đo BPM từ nhạc gốc</option>
+          <option value="65">65 BPM</option>
+          <option value="72">72 BPM</option>
+          <option value="80">80 BPM</option>
+          <option value="90">90 BPM</option>
+          <option value="100">100 BPM</option>
+          <option value="110">110 BPM</option>
+          <option value="120">120 BPM</option>
+        </select>
+
+        <label for="lyrics">Lời tiếng Việt (tùy chọn — tự gắn từng chữ lên từng nốt MIDI & UST)</label>
+        <textarea id="lyrics" rows="5" placeholder="Dán lời tiếng Việt vào đây (mỗi chữ sẽ tự gắn lần lượt lên các nốt MIDI & file .ust cho OpenUtau / ACE Studio)..."></textarea>
+
+        <button id="btnExtract" class="btn btn-primary" style="margin-top:11px;">🎹 Tách Beat + Xuất MIDI & UST</button>
+      </div>
+
+      <div class="card">
+        <div class="card-title"><span>📟 Tiến trình</span><span id="pctText" style="color:var(--cyan);">0%</span></div>
+        <div id="stageLabel" style="font-size:12.5px;font-weight:600;margin-bottom:4px;">Sẵn sàng</div>
+        <div class="bar-wrap"><div id="bar" class="bar"></div></div>
+        <pre id="logs" class="logs"></pre>
+      </div>
+    </section>
+
+    <!-- TAB 2: TRỘN VOCAL VIỆT + BEAT GỐC -->
+    <section id="view-mix" class="view">
+      <div class="card">
+        <div class="card-title">🎚️ Trộn Vocal tiếng Việt + Beat gốc</div>
+        <p class="hint">Sau khi xuất file Vocal từ <b>ACE Studio / Synthesizer V / OpenUtau</b> (hoặc thu âm), tải lên đây để ghép chuẩn vào Beat gốc 100%.</p>
+
+        <label for="beatSelect">Chọn Beat gốc (đã tách ở Bước 1)</label>
+        <select id="beatSelect"><option value="">-- Chưa có beat (hoặc tải file bên dưới) --</option></select>
+
+        <label for="beatUpload">Hoặc tải file Beat khác (tùy chọn)</label>
+        <input id="beatUpload" type="file" accept="audio/*" />
+
+        <label for="vocalUpload">Tải file Vocal tiếng Việt (WAV/MP3/FLAC)</label>
+        <input id="vocalUpload" type="file" accept="audio/*" />
+        <div id="vocalBadge" class="pill" style="display:none;"></div>
+
+        <div class="grid-2">
+          <div>
+            <label for="vDb">Âm lượng Vocal</label>
+            <select id="vDb">
+              <option value="-2">-2 dB</option>
+              <option value="0">0 dB</option>
+              <option value="1.5" selected>+1.5 dB (Rõ giọng)</option>
+              <option value="3">+3.0 dB</option>
+              <option value="5">+5.0 dB</option>
+            </select>
+          </div>
+          <div>
+            <label for="bDb">Âm lượng Beat</label>
+            <select id="bDb">
+              <option value="-4">-4 dB</option>
+              <option value="-1.5" selected>-1.5 dB (Cân bằng)</option>
+              <option value="0">0 dB</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div>
+            <label for="fxPreset">Xử lý giọng (FX)</label>
+            <select id="fxPreset">
+              <option value="clean">Sạch (Không FX)</option>
+              <option value="warm" selected>Ấm nhẹ + Phòng nhỏ</option>
+              <option value="ballad">Vang Ballad (Sân khấu)</option>
+            </select>
+          </div>
+          <div>
+            <label for="offsetMs">Chỉnh lệch nhịp Vocal</label>
+            <select id="offsetMs">
+              <option value="-200">-200 ms (Sớm hơn)</option>
+              <option value="-100">-100 ms</option>
+              <option value="-50">-50 ms</option>
+              <option value="0" selected>0 ms (Khớp sẵn)</option>
+              <option value="50">+50 ms</option>
+              <option value="100">+100 ms</option>
+              <option value="200">+200 ms (Trễ hơn)</option>
+            </select>
+          </div>
+        </div>
+
+        <label for="mixFmt">Định dạng xuất</label>
+        <select id="mixFmt">
+          <option value="mp3" selected>MP3 (320k)</option>
+          <option value="flac">FLAC (Lossless)</option>
+          <option value="wav">WAV</option>
+        </select>
+
+        <button id="btnMix" class="btn btn-primary" style="margin-top:11px;">🎧 Trộn & Xuất Bản Cover</button>
+      </div>
+    </section>
+
+    <!-- TAB 3: THƯ VIỆN KẾT QUẢ -->
+    <section id="view-lib" class="view">
+      <div class="card">
+        <div class="card-title">
+          <span>📦 Thư viện MIDI / Beat / Mix</span>
+          <button id="btnRefresh" class="btn btn-outline btn-sm">Làm mới</button>
+        </div>
+        <div id="library"><p class="hint">Chưa có kết quả nào.</p></div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast"></div>
+
+  <nav class="bottom-nav">
+    <button class="nav-btn active" data-t="view-extract"><span class="ico">🎹</span><span>Xuất MIDI</span></button>
+    <button class="nav-btn" data-t="view-mix"><span class="ico">🎚️</span><span>Trộn nhạc</span></button>
+    <button class="nav-btn" data-t="view-lib"><span class="ico">📦</span><span>Thư viện</span></button>
+  </nav>
+
+<script>
+const $ = id => document.getElementById(id);
+let srcPath = "", srcName = "", customBeatPath = "", vocalMixPath = "", pollTimer = null, toastTimer = null;
+
+function toast(msg, ms = 2600) {
+  const t = $("toast"); t.textContent = msg; t.style.display = "block";
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.style.display = "none", ms);
+}
+function isMobile() { return window.innerWidth < 960; }
+function goTab(id) {
+  document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
+  document.querySelectorAll(".nav-btn").forEach(b => b.classList.remove("active"));
+  $(id).classList.add("active");
+  document.querySelector(`.nav-btn[data-t="${id}"]`).classList.add("active");
+  if (isMobile()) document.querySelector("main").scrollTo({ top: 0, behavior: "smooth" });
+}
+document.querySelectorAll(".nav-btn").forEach(b => b.onclick = () => goTab(b.dataset.t));
+
+async function checkHealth() {
+  try {
+    const r = await fetch("/api/health");
+    const d = await r.json();
+    if (r.ok && d.game_ready) {
+      $("dot").className = "dot ok";
+      $("srvText").textContent = "Demucs + GAME sẵn sàng";
+    } else {
+      $("dot").className = "dot err";
+      $("srvText").textContent = "Thiếu model GAME";
+    }
+  } catch {
+    $("dot").className = "dot err"; $("srvText").textContent = "Mất kết nối API";
+  }
+}
+
+$("btnFree").onclick = async () => {
+  await fetch("/api/free", { method: "POST" });
+  toast("🧹 Đã xả sạch RAM & VRAM!");
+};
+
+async function uploadToServer(file) {
+  const fd = new FormData(); fd.append("file", file);
+  const r = await fetch("/api/upload", { method: "POST", body: fd });
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.detail || "Upload lỗi");
+  return d;
+}
+
+$("srcFile").onchange = async () => {
+  const f = $("srcFile").files[0]; if (!f) return;
+  try {
+    const d = await uploadToServer(f);
+    srcPath = d.path; srcName = d.original;
+    $("srcBadge").style.display = "inline-block";
+    $("srcBadge").textContent = "🎵 " + d.original;
+    toast("Đã tải bài hát gốc!");
+  } catch (e) { toast("❌ " + e.message); }
+};
+
+$("beatUpload").onchange = async () => {
+  const f = $("beatUpload").files[0]; if (!f) return;
+  try {
+    const d = await uploadToServer(f);
+    customBeatPath = d.path;
+    toast("Đã tải file Beat riêng!");
+  } catch (e) { toast("❌ " + e.message); }
+};
+
+$("vocalUpload").onchange = async () => {
+  const f = $("vocalUpload").files[0]; if (!f) return;
+  try {
+    const d = await uploadToServer(f);
+    vocalMixPath = d.path;
+    $("vocalBadge").style.display = "inline-block";
+    $("vocalBadge").textContent = "🎤 " + d.original;
+    toast("Đã tải Vocal tiếng Việt!");
+  } catch (e) { toast("❌ " + e.message); }
+};
+
+$("btnExtract").onclick = async () => {
+  if (!srcPath) { toast("⚠️ Vui lòng tải bài hát gốc trước!"); return; }
+  const fd = new FormData();
+  fd.append("src_path", srcPath);
+  fd.append("original_name", srcName);
+  fd.append("demucs_model", $("demucs").value);
+  fd.append("language", $("lang").value);
+  fd.append("seg_threshold", $("segTh").value);
+  fd.append("nsteps", $("nsteps").value);
+  fd.append("bpm_override", $("bpmOv").value);
+  fd.append("lyrics", $("lyrics").value);
+
+  $("btnExtract").disabled = true;
+  $("bar").style.width = "6%"; $("pctText").textContent = "6%";
+  $("stageLabel").textContent = "Đang gửi job...";
+  $("logs").textContent = "";
+
+  try {
+    const r = await fetch("/api/extract", { method: "POST", body: fd });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || "Lỗi API");
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = setInterval(async () => {
+      try {
+        const jd = await (await fetch(`/api/job/${d.job_id}`)).json();
+        $("stageLabel").textContent = jd.stage || jd.status;
+        $("bar").style.width = (jd.progress || 0) + "%";
+        $("pctText").textContent = (jd.progress || 0) + "%";
+        $("logs").textContent = (jd.logs || []).join("\n");
+        $("logs").scrollTop = $("logs").scrollHeight;
+        if (jd.status === "done") {
+          clearInterval(pollTimer); $("btnExtract").disabled = false;
+          await loadLibrary(); toast(`🎉 Xong trong ${jd.elapsed}s!`, 3200);
+          if (isMobile()) goTab("view-lib");
+        } else if (jd.status === "error") {
+          clearInterval(pollTimer); $("btnExtract").disabled = false;
+          toast("❌ " + (jd.error || "Có lỗi"), 4500);
+        }
+      } catch {
+        clearInterval(pollTimer); $("btnExtract").disabled = false;
+      }
+    }, 1500);
+  } catch (e) {
+    $("btnExtract").disabled = false; toast("❌ " + e.message, 3800);
+  }
+};
+
+$("btnMix").onclick = async () => {
+  const beatPath = customBeatPath || $("beatSelect").value;
+  if (!beatPath) { toast("⚠️ Chưa chọn hoặc tải Beat gốc!"); return; }
+  if (!vocalMixPath) { toast("⚠️ Chưa tải file Vocal tiếng Việt!"); return; }
+  $("btnMix").disabled = true;
+  const fd = new FormData();
+  fd.append("beat_path", beatPath);
+  fd.append("vocal_path", vocalMixPath);
+  fd.append("vocal_db", $("vDb").value);
+  fd.append("beat_db", $("bDb").value);
+  fd.append("fx_preset", $("fxPreset").value);
+  fd.append("offset_ms", $("offsetMs").value);
+  fd.append("audio_format", $("mixFmt").value);
+
+  try {
+    const r = await fetch("/api/mix", { method: "POST", body: fd });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || "Lỗi trộn nhạc");
+    await loadLibrary();
+    toast("🎉 Trộn xong bản Cover hoàn chỉnh!");
+    if (isMobile()) goTab("view-lib");
+  } catch (e) {
+    toast("❌ " + e.message, 4000);
+  } finally {
+    $("btnMix").disabled = false;
+  }
+};
+
+async function loadLibrary() {
+  const d = await (await fetch("/api/library")).json();
+  const box = $("library");
+  const beatSel = $("beatSelect");
+  const items = d.items || [];
+
+  beatSel.innerHTML = '<option value="">-- Chọn Beat đã tách --</option>';
+  items.filter(i => i.kind === "extract" && i.beat_wav_path).forEach(it => {
+    const opt = document.createElement("option");
+    opt.value = it.beat_wav_path;
+    opt.textContent = `${it.title} (${it.bpm} BPM · ${it.keyscale})`;
+    beatSel.appendChild(opt);
+  });
+  if (beatSel.options.length > 1) beatSel.selectedIndex = 1;
+
+  if (!items.length) { box.innerHTML = '<p class="hint">Chưa có kết quả nào.</p>'; return; }
+  box.innerHTML = "";
+  items.forEach(it => {
+    const div = document.createElement("div");
+    div.className = "track";
+    if (it.kind === "mix") {
+      div.innerHTML = `
+        <div class="track-meta"><span><b>🎧 ${it.title}</b></span><span>${it.created_at}</span></div>
+        <audio controls preload="none" src="${it.url}"></audio>
+        <div class="dl-grid">
+          <a class="btn btn-green btn-sm" href="${it.url}" download>⬇ Tải bản Cover</a>
+          <button class="btn btn-danger btn-sm" data-del="${it.id}">🗑 Xóa</button>
+        </div>`;
+    } else {
+      const f = it.files || {};
+      div.innerHTML = `
+        <div class="track-meta">
+          <span><b>🎹 ${it.title}</b></span>
+          <span>${it.bpm} BPM · ${it.keyscale} · ${it.note_count} nốt</span>
+        </div>
+        <div class="lbl-mini">Nghe thử MIDI khớp Beat gốc:</div>
+        <audio controls preload="none" src="${f.preview_mp3}"></audio>
+        <div class="lbl-mini">Beat gốc 100% (No Vocals):</div>
+        <audio controls preload="none" src="${f.beat_mp3}"></audio>
+        <div class="dl-grid">
+          <a class="btn btn-cyan btn-sm" href="${f.melody_mid}" download>⬇ MIDI gốc (.mid)</a>
+          <a class="btn btn-green btn-sm" href="${f.melody_vi_mid}" download>⬇ MIDI + Lời Việt</a>
+          <a class="btn btn-cyan btn-sm" href="${f.melody_ust}" download>⬇ File .UST (OpenUtau)</a>
+          <a class="btn btn-outline btn-sm" href="${f.beat_wav}" download>⬇ Beat WAV gốc</a>
+          <a class="btn btn-outline btn-sm" href="${f.vocals_wav}" download>⬇ Vocal WAV gốc</a>
+          <button class="btn btn-danger btn-sm" data-del="${it.id}">🗑 Xóa gói này</button>
+        </div>`;
+    }
+    div.querySelector("[data-del]").onclick = async () => { await fetch(`/api/library/${it.id}`, { method: "DELETE" }); loadLibrary(); };
+    box.appendChild(div);
+  });
+}
+
+$("btnRefresh").onclick = loadLibrary;
+checkHealth(); loadLibrary(); setInterval(checkHealth, 10000);
+</script>
+</body>
+</html>
