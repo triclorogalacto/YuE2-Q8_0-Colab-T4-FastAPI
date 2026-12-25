@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
   <meta name="theme-color" content="#0b0d13" />
-  <title>ACE-Step 1.5 Studio</title>
+  <title>ACE-Step 1.5 SFT Studio</title>
   <style>
     :root {
       --bg: #0b0d13; --surface: #141824; --surface-2: #1c2233; --border: #2a3248;
@@ -104,7 +104,7 @@
       <div class="brand">
         <div class="ico-box">⚡</div>
         <div>
-          <div class="b-title">ACE-Step 1.5 Studio</div>
+          <div class="b-title">ACE-Step 1.5 SFT</div>
           <div class="b-sub"><span id="dot" class="dot"></span><span id="srvText">Đang kiểm tra API...</span></div>
         </div>
       </div>
@@ -180,12 +180,12 @@ Ký ức này vẫn mãi trong lành</textarea>
             </select>
           </div>
           <div>
-            <label for="steps">Steps (Turbo)</label>
+            <label for="steps">Steps (SFT)</label>
             <select id="steps">
-              <option value="8">8 (Chuẩn Turbo · Nhanh)</option>
-              <option value="12" selected>12 (Khuyên dùng Cover)</option>
-              <option value="16">16 (Chi tiết hơn)</option>
-              <option value="20">20 (Rất chi tiết)</option>
+              <option value="20">20 (Nhanh · T4)</option>
+              <option value="32" selected>32 (Cân bằng · Khuyên dùng)</option>
+              <option value="40">40 (Chất lượng cao)</option>
+              <option value="50">50 (Mặc định SFT · Chậm)</option>
             </select>
           </div>
         </div>
@@ -194,28 +194,37 @@ Ký ức này vẫn mãi trong lành</textarea>
           <div>
             <label for="coverStr">Cover Strength</label>
             <select id="coverStr">
-              <option value="0.3">0.3 (Đổi rất mạnh)</option>
-              <option value="0.5">0.5 (Đổi lời dễ nhất)</option>
-              <option value="0.6" selected>0.6 (Cân bằng · Khuyên dùng)</option>
-              <option value="0.7">0.7 (Bám gốc hơn)</option>
-              <option value="0.8">0.8 (Sát gốc)</option>
-              <option value="1.0">1.0 (Khóa chặt · Dễ y nguyên)</option>
+              <option value="0.4">0.4 (Đổi style mạnh)</option>
+              <option value="0.6">0.6 (Đổi lời dễ hơn)</option>
+              <option value="0.7">0.7 (Cân bằng)</option>
+              <option value="0.8" selected>0.8 (Khuyên dùng SFT)</option>
+              <option value="1.0">1.0 (Khóa sát gốc)</option>
             </select>
           </div>
           <div>
             <label for="coverNoise">Bám giai điệu (Noise)</label>
             <select id="coverNoise">
-              <option value="0.0">0.0 (Chỉ giữ ý tưởng gốc)</option>
-              <option value="0.05">0.05 (Rất nhẹ · Đổi lời tốt)</option>
-              <option value="0.1" selected>0.10 (Khuyên dùng Turbo)</option>
-              <option value="0.15">0.15 (Cân bằng)</option>
-              <option value="0.2">0.20 (Khá sát)</option>
-              <option value="0.25">0.25 (Rất sát · Dễ lặp gốc)</option>
+              <option value="0.0">0.0 (Không bám)</option>
+              <option value="0.1">0.10 (Nhẹ)</option>
+              <option value="0.15">0.15 (Khá nhẹ)</option>
+              <option value="0.2" selected>0.20 (Khuyên dùng SFT)</option>
+              <option value="0.25">0.25 (Bám sát giai điệu)</option>
+              <option value="0.35">0.35 (Rất sát gốc)</option>
             </select>
           </div>
         </div>
 
         <div class="grid-2">
+          <div>
+            <label for="cfg">CFG (Guidance Scale)</label>
+            <select id="cfg">
+              <option value="3.0">3.0 (Tự nhiên nhẹ)</option>
+              <option value="5.0">5.0 (Cân bằng)</option>
+              <option value="7.0" selected>7.0 (Mặc định SFT)</option>
+              <option value="9.0">9.0 (Bám prompt/lời mạnh)</option>
+              <option value="11.0">11.0 (Rất mạnh)</option>
+            </select>
+          </div>
           <div>
             <label for="bpm">BPM</label>
             <select id="bpm">
@@ -228,6 +237,9 @@ Ký ức này vẫn mãi trong lành</textarea>
               <option value="130">130</option>
             </select>
           </div>
+        </div>
+
+        <div class="grid-2">
           <div>
             <label for="fmt">Định dạng</label>
             <select id="fmt">
@@ -236,14 +248,13 @@ Ký ức này vẫn mãi trong lành</textarea>
               <option value="wav">WAV</option>
             </select>
           </div>
-        </div>
-
-        <div>
-          <label for="batch">Số bản (Batch)</label>
-          <select id="batch">
-            <option value="1" selected>1 bản</option>
-            <option value="2">2 bản</option>
-          </select>
+          <div>
+            <label for="batch">Số bản (Batch)</label>
+            <select id="batch">
+              <option value="1" selected>1 bản</option>
+              <option value="2">2 bản</option>
+            </select>
+          </div>
         </div>
 
         <button id="btnGen" class="btn btn-primary" style="margin-top:12px;">▶ Tạo Bài Hát (ACE-Step 1.5)</button>
@@ -351,6 +362,7 @@ $("btnGen").onclick = async () => {
   fd.append("task_type", $("taskType").value);
   fd.append("audio_duration", $("dur").value);
   fd.append("inference_steps", $("steps").value);
+  fd.append("guidance_scale", $("cfg").value);
   fd.append("audio_cover_strength", $("coverStr").value);
   fd.append("cover_noise_strength", $("coverNoise").value);
   fd.append("bpm", $("bpm").value);
