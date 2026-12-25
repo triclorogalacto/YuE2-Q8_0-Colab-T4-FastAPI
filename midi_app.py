@@ -682,19 +682,31 @@ def mix_audio_ffmpeg(
         cut_s = abs(offset_ms) / 1000.0
         v_filters.append(f"atrim=start={cut_s:.3f},asetpts=PTS-STARTPTS")
 
-    if fx_preset == "warm":
+    if fx_preset == "clear":
         v_filters += [
-            "highpass=f=85",
-            "equalizer=f=3200:t=q:w=1.2:g=1.8",
+            "highpass=f=110",
+            "equalizer=f=300:t=q:w=1.2:g=-2.5",
+            "equalizer=f=3200:t=q:w=1.2:g=3.5",
+            "equalizer=f=7500:t=q:w=1.0:g=2.0",
+            "acompressor=threshold=-16dB:ratio=3:attack=8:release=110",
+            "aecho=0.85:0.70:28|55:0.10|0.05",
+        ]
+    elif fx_preset == "warm":
+        v_filters += [
+            "highpass=f=100",
+            "equalizer=f=300:t=q:w=1.2:g=-2.0",
+            "equalizer=f=3200:t=q:w=1.2:g=2.8",
+            "equalizer=f=7000:t=q:w=1.0:g=1.5",
             "acompressor=threshold=-16dB:ratio=3:attack=10:release=120",
-            "aecho=0.8:0.75:35|70:0.16|0.09",
+            "aecho=0.82:0.74:35|70:0.14|0.08",
         ]
     elif fx_preset == "ballad":
         v_filters += [
-            "highpass=f=85",
-            "equalizer=f=3500:t=q:w=1.2:g=2.2",
+            "highpass=f=100",
+            "equalizer=f=300:t=q:w=1.2:g=-2.0",
+            "equalizer=f=3400:t=q:w=1.2:g=3.0",
             "acompressor=threshold=-18dB:ratio=3.2:attack=8:release=140",
-            "aecho=0.8:0.82:55|110|175:0.24|0.15|0.08",
+            "aecho=0.8:0.80:50|100|160:0.20|0.12|0.06",
         ]
     v_filters.append(f"volume={vocal_db}dB")
 
@@ -747,15 +759,130 @@ def split_notes_into_phrases(notes: List[Dict[str, Any]], gap_sec: float = 0.35)
     return phrases_out
 
 
+def partition_notes_to_lines_dp(
+    notes: List[Dict[str, Any]],
+    word_counts: List[int],
+) -> List[List[Dict[str, Any]]]:
+    """Chia danh sách nốt thành đúng L câu khớp với L dòng lời bằng quy hoạch động (ưu tiên ngắt tại khoảng lặng lớn & khớp số chữ)."""
+    N = len(notes)
+    L = len(word_counts)
+    if L <= 0 or N == 0:
+        return []
+    if L == 1 or N <= L:
+        # Nếu ít nốt hơn số dòng thì chia đều đơn giản
+        out = []
+        step = max(1, N // L)
+        for i in range(L):
+            s = i * step
+            e = N if i == L - 1 else min(N, (i + 1) * step)
+            if s < e:
+                out.append(notes[s:e])
+        return out
+
+    # Gom các nốt quá sát thành nguyên tử nhỏ hoặc chạy DP trực tiếp trên N nốt (N ~ 300-700, L ~ 20-60 -> <0.05s)
+    total_words = max(1, sum(word_counts))
+    avg_ratio = float(N) / float(total_words)
+    # Tỷ lệ kỳ vọng số nốt / số chữ cho mỗi dòng (thường 1.0 - 1.35 do luyến láy)
+    ratio = max(0.8, min(1.8, avg_ratio))
+
+    # Tính khoảng lặng (gap) sau mỗi nốt i (giữa note[i].end và note[i+1].start)
+    gaps = [0.0] * N
+    for i in range(N - 1):
+        gaps[i] = max(0.0, notes[i + 1]["start"] - notes[i]["end"])
+
+    INF = 1e18
+    # dp[l][j] = chi phí nhỏ nhất để chia notes[0..j-1] thành l dòng đầu
+    dp = [[INF] * (N + 1) for _ in range(L + 1)]
+    parent = [[-1] * (N + 1) for _ in range(L + 1)]
+    dp[0][0] = 0.0
+
+    # Cộng dồn số từ kỳ vọng để thu hẹp cửa sổ tìm kiếm (nhanh & chính xác)
+    cum_w = [0]
+    for w in word_counts:
+        cum_w.append(cum_w[-1] + w)
+
+    for l in range(1, L + 1):
+        w_cur = word_counts[l - 1]
+        exp_len = max(1.0, w_cur * ratio)
+        min_len = max(1, int(round(w_cur * 0.45)))
+        max_len = max(min_len + 2, int(round(w_cur * max(2.2, ratio * 1.9))))
+
+        # Giới hạn biên j để còn đủ ít nhất 1 nốt cho mỗi dòng còn lại
+        j_min = l
+        j_max = N - (L - l)
+        if l == L:
+            j_min = N
+            j_max = N
+
+        for j in range(j_min, j_max + 1):
+            # Phạt nếu cắt giữa 2 nốt không có khoảng nghỉ (trừ dòng cuối)
+            boundary_bonus = 0.0
+            if l < L:
+                g = gaps[j - 1]
+                if g >= 0.60:
+                    boundary_bonus = -5.5
+                elif g >= 0.30:
+                    boundary_bonus = -3.8
+                elif g >= 0.15:
+                    boundary_bonus = -1.6
+                else:
+                    boundary_bonus = +2.5  # tránh cắt ngang giữa 1 cụm liền nhau
+
+            i_lo = max(l - 1, j - max_len)
+            i_hi = min(j - min_len, j - 1)
+            if i_lo > i_hi:
+                i_lo = max(l - 1, j - max_len - 4)
+                i_hi = j - 1
+
+            best_val = INF
+            best_i = -1
+            for i in range(i_lo, i_hi + 1):
+                prev = dp[l - 1][i]
+                if prev >= INF * 0.5:
+                    continue
+                seg_len = j - i
+                # Chi phí lệch số nốt so với số chữ dòng l
+                len_cost = abs(seg_len - exp_len) * 1.15
+                if seg_len < w_cur * 0.6:
+                    len_cost += (w_cur * 0.6 - seg_len) * 2.5
+                val = prev + len_cost + boundary_bonus
+                if val < best_val:
+                    best_val = val
+                    best_i = i
+            dp[l][j] = best_val
+            parent[l][j] = best_i
+
+    # Truy vết nếu DP tìm được nghiệm, ngược lại fallback chia theo khoảng lặng lớn nhất
+    if parent[L][N] == -1:
+        cut_idxs = sorted(
+            sorted(range(N - 1), key=lambda k: gaps[k], reverse=True)[: L - 1]
+        )
+        bounds = [0] + [c + 1 for c in cut_idxs] + [N]
+        return [notes[bounds[k] : bounds[k + 1]] for k in range(L) if bounds[k] < bounds[k + 1]]
+
+    bounds = [N]
+    cur = N
+    for l in range(L, 0, -1):
+        prev = parent[l][cur]
+        bounds.append(prev)
+        cur = prev
+    bounds.reverse()
+    return [notes[bounds[k] : bounds[k + 1]] for k in range(L)]
+
+
 def align_lyrics_by_phrase(
     notes: List[Dict[str, Any]],
     raw_lyrics: str,
     valid_g: set,
     phrase_gap_sec: float = 0.35,
 ) -> Tuple[List[Dict[str, Any]], List[str], Dict[str, int], List[str]]:
-    """Khớp từng dòng lời Việt vào đúng từng câu nhạc MIDI gốc để câu sau không bao giờ bị đẩy lệch nhịp."""
-    phrases_list = split_notes_into_phrases(notes, gap_sec=phrase_gap_sec)
+    """Khớp từng dòng lời Việt vào đúng từng câu nhạc MIDI gốc bằng DP để không trôi nhịp và không ngân nga thừa."""
     lyric_lines = parse_vietnamese_lines(raw_lyrics)
+    if not lyric_lines or not notes:
+        return [], [], {"direct": 0, "notone": 0, "ascii": 0, "fuzzy": 0, "fallback": 0}, []
+
+    word_counts = [len(w) for w in lyric_lines]
+    phrases_list = partition_notes_to_lines_dp(notes, word_counts)
     stats = {"direct": 0, "notone": 0, "ascii": 0, "fuzzy": 0, "fallback": 0}
     out_notes: List[Dict[str, Any]] = []
     out_syllables: List[str] = []
@@ -771,8 +898,20 @@ def align_lyrics_by_phrase(
             stats[how] += 1
             mapped_words.append(tok)
 
-        # Nếu dòng lời có nhiều chữ hơn số nốt trong câu nhạc -> tách đôi nốt dài nhất để mọi chữ nằm gọn trong câu
-        while len(ph) < len(mapped_words):
+        n_words = len(mapped_words)
+        # Nếu câu có quá nhiều nốt vụn (> n_words + 2), gộp dần các nốt ngắn nhất vào nốt kế bên để tránh ngân nga ('+' quá nhiều)
+        max_slurs = max(1, min(2, n_words // 3))
+        while len(ph) > n_words + max_slurs and len(ph) > 1:
+            # Tìm nốt ngắn nhất (trừ nốt đầu nếu có nốt khác) để gộp vào hàng xóm gần nhất
+            short_i = min(range(len(ph)), key=lambda k: ph[k]["end"] - ph[k]["start"])
+            if short_i > 0:
+                ph[short_i - 1]["end"] = max(ph[short_i - 1]["end"], ph[short_i]["end"])
+            else:
+                ph[1]["start"] = min(ph[0]["start"], ph[1]["start"])
+            ph.pop(short_i)
+
+        # Nếu dòng lời nhiều chữ hơn số nốt trong câu -> tách đôi nốt dài nhất để mọi chữ nằm gọn trong câu
+        while len(ph) < n_words:
             longest_i = max(range(len(ph)), key=lambda k: ph[k]["end"] - ph[k]["start"])
             target = ph[longest_i]
             dur = target["end"] - target["start"]
@@ -783,10 +922,8 @@ def align_lyrics_by_phrase(
             n2 = dict(target, start=mid)
             ph[longest_i : longest_i + 1] = [n1, n2]
 
-        # Nếu câu nhạc có nhiều nốt hơn số chữ (do luyến láy) -> ưu tiên gán chữ cho nốt dài/rõ, nốt luyến ngắn dùng '+'
-        if len(ph) > len(mapped_words):
-            n_words = len(mapped_words)
-            # Luôn giữ nốt đầu tiên mang chữ đầu tiên; chọn thêm (n_words - 1) nốt dài nhất làm nốt chính
+        # Gán chữ cho nốt chính, tối đa vài nốt luyến ngắn dùng '+' (nối liền với nốt trước)
+        if len(ph) > n_words:
             if n_words == 1:
                 chosen = {0}
             else:
@@ -803,6 +940,9 @@ def align_lyrics_by_phrase(
                     ph_syls.append(mapped_words[wi])
                     wi += 1
                 else:
+                    # Đảm bảo nốt luyến '+' chạm sát nốt trước để warble nối nguyên âm (không biến thành 'a')
+                    if k > 0 and ph[k]["start"] - ph[k - 1]["end"] > 0.01:
+                        ph[k - 1]["end"] = ph[k]["start"]
                     ph_syls.append("+")
         else:
             ph_syls = mapped_words[: len(ph)]
@@ -816,7 +956,7 @@ def align_lyrics_by_phrase(
 
     preview_logs.insert(
         0,
-        f"📐 Căn câu tự động: {len(phrases_list)} câu nhạc MIDI ↔ {len(lyric_lines)} dòng lời Việt (đã ghép {n_pairs} câu)",
+        f"📐 Căn câu DP: {len(notes)} nốt → {len(phrases_list)} câu ↔ {len(lyric_lines)} dòng lời Việt (hát {len(out_notes)} nốt, chống ngân nga)",
     )
     return out_notes, out_syllables, stats, preview_logs
 
@@ -839,7 +979,7 @@ async def run_sing_job(job_id: str, params: Dict[str, Any]) -> None:
         if not melody_mid.is_file():
             raise RuntimeError(f"Không tìm thấy melody.mid trong gói '{src_id}'.")
 
-        job["stage"] = "1/3 Chuẩn bị bản nhạc UST (khóa nhịp tuyệt đối)..."
+        job["stage"] = "1/3 Chuẩn bị bản nhạc UST (căn câu DP & khóa nhịp)..."
         job["progress"] = 12
         raw_notes, bpm = await asyncio.to_thread(extract_notes_from_midi, melody_mid)
         notes, shift = clean_and_transpose_notes(
@@ -848,6 +988,8 @@ async def run_sing_job(job_id: str, params: Dict[str, Any]) -> None:
             transpose_mode=str(params["transpose"]),
         )
         valid_g = load_vi_dict_graphemes(bank_dir)
+        sample_g = sorted(list(valid_g))[:8]
+        job["logs"].append(f"📖 Từ điển VI nạp được {len(valid_g)} mục (vd: {', '.join(sample_g)})")
         align_mode = str(params.get("align_mode", "phrase"))
 
         if align_mode == "phrase":
@@ -871,7 +1013,6 @@ async def run_sing_job(job_id: str, params: Dict[str, Any]) -> None:
             sing_notes = notes[: len(mapped_syllables)] if len(mapped_syllables) < len(notes) else notes
 
         ust_path = job_dir / "sing_vi.ust"
-        # Quan trọng: use_exact_120=True -> 960 ticks/giây chính xác tuyệt đối, không trôi nhịp theo BPM!
         await asyncio.to_thread(
             write_ust_file, sing_notes, mapped_syllables, bpm, ust_path, 0.12, True
         )
@@ -912,22 +1053,39 @@ async def run_sing_job(job_id: str, params: Dict[str, Any]) -> None:
             *cmd,
             env=env,
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
+            stderr=asyncio.subprocess.PIPE,
         )
-        out_bytes, _ = await proc.communicate()
-        out_txt = (out_bytes or b"").decode("utf-8", errors="replace")
+        stdout_b, stderr_b = await proc.communicate()
+        out_txt = (stdout_b or b"").decode("utf-8", errors="replace")
+        err_txt = (stderr_b or b"").decode("utf-8", errors="replace")
         if proc.returncode != 0 or not vocal_wav.is_file():
-            raise RuntimeError(f"DiffSinger (warble) lỗi (code {proc.returncode}):\n{out_txt[-1600:]}")
+            raise RuntimeError(f"DiffSinger (warble) lỗi (code {proc.returncode}):\n{(out_txt + err_txt)[-1600:]}")
 
-        # Đọc score_offset_ms từ sidecar .render.json của warble để bù lệch đầu bài chính xác từng mili-giây!
+        # Phân tích báo cáo JSON của warble để soi unknown_lyrics & phonemes thực tế
         score_offset_ms = 0.0
-        sidecar = Path(str(vocal_wav) + ".render.json")
-        if sidecar.is_file():
-            try:
-                sc = json.loads(sidecar.read_text(encoding="utf-8"))
-                score_offset_ms = float(sc.get("score_offset_ms") or 0.0)
-            except Exception:
-                pass
+        try:
+            rep = json.loads(out_txt)
+            score_offset_ms = float(rep.get("score_offset_ms") or 0.0)
+            unk = rep.get("unknown_lyrics") or []
+            if unk:
+                unk_words = [str(u.get("lyric", u)) for u in unk[:12]]
+                job["logs"].append(f"⚠️ warble không nhận diện được {len(unk)} chữ: {', '.join(unk_words)}")
+            else:
+                job["logs"].append("✅ warble nhận diện 100% âm vị tiếng Việt (0 từ lạ)!")
+            for ph_rep in (rep.get("phrases") or [])[:3]:
+                job["logs"].append(
+                    f"  🔊 Phrase {ph_rep.get('index')} [{ph_rep.get('start_ms',0)/1000:.1f}s]: "
+                    f"{ph_rep.get('lyrics','')} → [{ph_rep.get('phonemes','')[:90]}]"
+                )
+        except Exception:
+            sidecar = Path(str(vocal_wav) + ".render.json")
+            if sidecar.is_file():
+                try:
+                    sc = json.loads(sidecar.read_text(encoding="utf-8"))
+                    score_offset_ms = float(sc.get("score_offset_ms") or 0.0)
+                except Exception:
+                    pass
+
         comp_offset_ms = -int(round(score_offset_ms))
         job["logs"].append(f"⏱️ Đồng bộ nhịp warble: score_offset_ms={score_offset_ms:.1f}ms → bù {comp_offset_ms:+d}ms")
 
@@ -954,7 +1112,7 @@ async def run_sing_job(job_id: str, params: Dict[str, Any]) -> None:
                 cover_mp3,
                 float(params.get("vocal_db", 2.0)),
                 float(params.get("beat_db", -1.5)),
-                str(params.get("fx_preset", "warm")),
+                str(params.get("fx_preset", "clear")),
                 comp_offset_ms,
                 "mp3",
             )

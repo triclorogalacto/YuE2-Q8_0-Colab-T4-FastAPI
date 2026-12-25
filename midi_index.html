@@ -223,8 +223,9 @@
             <label for="singMinNote">Lọc nốt vụn / luyến ngắn</label>
             <select id="singMinNote">
               <option value="0">Tắt (Giữ mọi nốt)</option>
-              <option value="70" selected>Gộp nốt &lt; 70ms (Khuyên dùng)</option>
-              <option value="110">Gộp nốt &lt; 110ms (Rõ từng chữ)</option>
+              <option value="70">Gộp nốt &lt; 70ms</option>
+              <option value="100" selected>Gộp nốt &lt; 100ms (Rõ chữ · Khuyên dùng)</option>
+              <option value="140">Gộp nốt &lt; 140ms (Gọn tối đa)</option>
             </select>
           </div>
         </div>
@@ -251,7 +252,8 @@
           <div>
             <label for="singFx">Hiệu ứng giọng khi trộn</label>
             <select id="singFx">
-              <option value="warm" selected>Ấm nhẹ + Phòng nhỏ</option>
+              <option value="clear" selected>Rõ chữ · Tách nền (Khuyên dùng)</option>
+              <option value="warm">Ấm nhẹ + Phòng nhỏ</option>
               <option value="ballad">Vang Ballad</option>
               <option value="clean">Sạch (Không FX)</option>
             </select>
