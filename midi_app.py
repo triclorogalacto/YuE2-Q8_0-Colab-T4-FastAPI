@@ -520,14 +520,80 @@ async def api_free():
     return {"ok": True}
 
 
+def probe_audio_stream(path: Path) -> Tuple[bool, float, str]:
+    try:
+        out = subprocess.check_output(
+            [
+                "ffprobe",
+                "-v", "error",
+                "-select_streams", "a:0",
+                "-show_entries", "stream=codec_name:format=duration",
+                "-of", "json",
+                str(path),
+            ],
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        ).decode("utf-8", errors="ignore")
+        data = json.loads(out or "{}")
+        streams = data.get("streams") or []
+        if not streams:
+            return False, 0.0, ""
+        codec = str(streams[0].get("codec_name") or "")
+        dur = float((data.get("format") or {}).get("duration") or 0.0)
+        return True, round(dur, 1), codec
+    except Exception:
+        return False, 0.0, ""
+
+
 @app.post("/api/upload")
 async def upload_audio(file: UploadFile = File(...)):
-    ext = Path(file.filename or "song.mp3").suffix or ".mp3"
+    orig_name = file.filename or "song.mp3"
+    ext = Path(orig_name).suffix.lower() or ".mp3"
+    if ext in {".mid", ".midi", ".ust", ".csv", ".txt", ".zip"}:
+        raise HTTPException(
+            status_code=400,
+            detail=f"File '{orig_name}' là file nốt nhạc/dữ liệu ({ext}), không phải file âm thanh (WAV/MP3/FLAC/M4A).",
+        )
     safe = f"up_{int(time.time() * 1000)}{ext}"
     dst = UPLOAD_DIR / safe
+    total_bytes = 0
     with dst.open("wb") as f:
-        shutil.copyfileobj(file.file, f)
-    return {"filename": safe, "path": str(dst), "original": file.filename}
+        while True:
+            chunk = await file.read(1024 * 1024)
+            if not chunk:
+                break
+            f.write(chunk)
+            total_bytes += len(chunk)
+
+    if total_bytes == 0:
+        dst.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Trình duyệt gửi file '{orig_name}' bị rỗng (0 byte) — lỗi sandbox thường gặp ở trình duyệt cài qua zcontainer/IPA. "
+                "Hãy mở link Pinggy bằng Safari gốc của iPhone hoặc chép file vào thư mục nội bộ của trình duyệt rồi tải lại."
+            ),
+        )
+
+    ok, dur, codec = probe_audio_stream(dst)
+    if not ok:
+        dst.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"File '{orig_name}' ({round(total_bytes/1024, 1)} KB) không chứa âm thanh hợp lệ hoặc bị lỗi khi trình duyệt zcontainer đọc file. "
+                "Thử mở link bằng Safari gốc trên iPhone."
+            ),
+        )
+
+    return {
+        "filename": safe,
+        "path": str(dst),
+        "original": orig_name,
+        "size_kb": round(total_bytes / 1024, 1),
+        "duration": dur,
+        "codec": codec,
+    }
 
 
 @app.post("/api/extract")

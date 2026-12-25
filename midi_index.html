@@ -119,7 +119,7 @@
       <div class="card">
         <div class="card-title">1. Tải bài hát gốc (Nhạc Trung / bất kỳ)</div>
         <p class="hint">Hệ thống dùng <b>Demucs</b> tách beat gốc 100% + <b>GAME AI</b> trích MIDI giai điệu chuẩn cho <b>ACE Studio / Synthesizer V / OpenUtau (DiffSinger)</b>.</p>
-        <input id="srcFile" type="file" accept="audio/*" />
+        <input id="srcFile" type="file" accept=".mp3,.wav,.flac,.m4a,.aac,.ogg,.opus,.mp4,.webm" />
         <div id="srcBadge" class="pill" style="display:none;"></div>
       </div>
 
@@ -200,10 +200,10 @@
         <select id="beatSelect"><option value="">-- Chưa có beat (hoặc tải file bên dưới) --</option></select>
 
         <label for="beatUpload">Hoặc tải file Beat khác (tùy chọn)</label>
-        <input id="beatUpload" type="file" accept="audio/*" />
+        <input id="beatUpload" type="file" accept=".mp3,.wav,.flac,.m4a,.aac,.ogg,.opus" />
 
-        <label for="vocalUpload">Tải file Vocal tiếng Việt (WAV/MP3/FLAC)</label>
-        <input id="vocalUpload" type="file" accept="audio/*" />
+        <label for="vocalUpload">Tải file Vocal tiếng Việt (WAV/MP3/FLAC/M4A)</label>
+        <input id="vocalUpload" type="file" accept=".mp3,.wav,.flac,.m4a,.aac,.ogg,.opus" />
         <div id="vocalBadge" class="pill" style="display:none;"></div>
 
         <div class="grid-2">
@@ -321,42 +321,63 @@ $("btnFree").onclick = async () => {
 };
 
 async function uploadToServer(file) {
-  const fd = new FormData(); fd.append("file", file);
+  let blobToSend = file;
+  try {
+    // Trên trình duyệt IPA / zcontainer (iOS WKWebView), đọc arrayBuffer trước giúp tránh lỗi gửi file rỗng/đứt stream
+    const buf = await file.arrayBuffer();
+    if (!buf || buf.byteLength === 0) {
+      throw new Error("Trình duyệt không đọc được dữ liệu file (0 byte — lỗi sandbox zcontainer). Hãy mở link bằng Safari gốc của iPhone.");
+    }
+    blobToSend = new Blob([buf], { type: file.type || "application/octet-stream" });
+  } catch (err) {
+    if (file.size === 0) throw err;
+  }
+  const fd = new FormData();
+  fd.append("file", blobToSend, file.name || "audio.mp3");
   const r = await fetch("/api/upload", { method: "POST", body: fd });
   const d = await r.json();
   if (!r.ok) throw new Error(d.detail || "Upload lỗi");
   return d;
 }
 
+function fmtMeta(d) {
+  const mb = d.size_kb ? (d.size_kb >= 1024 ? (d.size_kb / 1024).toFixed(1) + " MB" : d.size_kb + " KB") : "";
+  const dur = d.duration ? d.duration + "s" : "";
+  return [mb, dur].filter(Boolean).join(" · ");
+}
+
 $("srcFile").onchange = async () => {
   const f = $("srcFile").files[0]; if (!f) return;
+  srcPath = ""; $("srcBadge").style.display = "none";
   try {
     const d = await uploadToServer(f);
     srcPath = d.path; srcName = d.original;
     $("srcBadge").style.display = "inline-block";
-    $("srcBadge").textContent = "🎵 " + d.original;
+    $("srcBadge").textContent = "🎵 " + d.original + (fmtMeta(d) ? ` (${fmtMeta(d)})` : "");
     toast("Đã tải bài hát gốc!");
-  } catch (e) { toast("❌ " + e.message); }
+  } catch (e) { toast("❌ " + e.message, 6000); }
 };
 
 $("beatUpload").onchange = async () => {
   const f = $("beatUpload").files[0]; if (!f) return;
+  customBeatPath = "";
   try {
     const d = await uploadToServer(f);
     customBeatPath = d.path;
-    toast("Đã tải file Beat riêng!");
-  } catch (e) { toast("❌ " + e.message); }
+    toast("Đã tải Beat riêng (" + fmtMeta(d) + ")!");
+  } catch (e) { toast("❌ " + e.message, 6000); }
 };
 
 $("vocalUpload").onchange = async () => {
   const f = $("vocalUpload").files[0]; if (!f) return;
+  vocalMixPath = ""; $("vocalBadge").style.display = "none";
   try {
     const d = await uploadToServer(f);
     vocalMixPath = d.path;
     $("vocalBadge").style.display = "inline-block";
-    $("vocalBadge").textContent = "🎤 " + d.original;
+    $("vocalBadge").textContent = "🎤 " + d.original + (fmtMeta(d) ? ` (${fmtMeta(d)})` : "");
     toast("Đã tải Vocal tiếng Việt!");
-  } catch (e) { toast("❌ " + e.message); }
+  } catch (e) { toast("❌ " + e.message, 6000); }
 };
 
 $("btnExtract").onclick = async () => {
