@@ -1,12 +1,13 @@
 # AI Music & Cover Studio — Google Colab T4 (FastAPI Mobile UI + Pinggy)
 
-Bộ 3 notebook **1 cell duy nhất** chạy mượt trên **Google Colab Free T4 GPU**, kèm giao diện **FastAPI Mobile Web UI** (gọn, khóa chặt thanh trên/dưới `100dvh`, toàn bộ tham số dạng `<select>`) và **Pinggy Tunnel**.
+Bộ 4 notebook **1 cell duy nhất** chạy mượt trên **Google Colab Free T4 GPU** (3 bản dùng giao diện **FastAPI Mobile Web UI** + **Pinggy Tunnel**, 1 bản dùng **Gradio UI gốc** kèm 5Hz LM).
 
 ## Mở trực tiếp trên Google Colab
 
 | Notebook | Mô tả | Mở Colab |
 |---|---|---|
-| **`ACE_Step_1_5_Colab_T4_FastAPI.ipynb`** | ACE-Step 1.5 (`acestep-v15-turbo`), hỗ trợ `cover` + `text2music` tiếng Việt (`vi`), chạy `torch.float32` ổn định trên T4 | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/triclorogalacto/YuE2-Q8_0-Colab-T4-FastAPI/blob/main/ACE_Step_1_5_Colab_T4_FastAPI.ipynb) |
+| **`ACE_Step_1_5_Chucky_Gradio_T4.ipynb`** | ACE-Step 1.5 Gradio UI gốc (theo AI With Chucky), **bật sẵn 5Hz LM** (`backend=pt`, `eager` attention, `acestep-v15-turbo`), link `gradio.live` | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/triclorogalacto/YuE2-Q8_0-Colab-T4-FastAPI/blob/main/ACE_Step_1_5_Chucky_Gradio_T4.ipynb) |
+| **`ACE_Step_1_5_Colab_T4_FastAPI.ipynb`** | ACE-Step 1.5 (`acestep-v15-sft`), hỗ trợ `cover` + `text2music` tiếng Việt (`vi`), chạy `torch.float32` ổn định trên T4 | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/triclorogalacto/YuE2-Q8_0-Colab-T4-FastAPI/blob/main/ACE_Step_1_5_Colab_T4_FastAPI.ipynb) |
 | **`Cover_Vi_Demucs_SeedVC_Colab_T4.ipynb`** | Pipeline `Demucs` (tách beat/vocal) + `YuE2` (tự tạo vocal Việt) + `Seed-VC` (đổi màu giọng) + `ffmpeg` mix | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/triclorogalacto/YuE2-Q8_0-Colab-T4-FastAPI/blob/main/Cover_Vi_Demucs_SeedVC_Colab_T4.ipynb) |
 | **`YuE2_Q8_0_Colab_T4_FastAPI.ipynb`** | YuE2 Studio chạy qua backend ComfyUI FP16 headless (Text-to-Music & AI Cover với `SheetSage2`) | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/triclorogalacto/YuE2-Q8_0-Colab-T4-FastAPI/blob/main/YuE2_Q8_0_Colab_T4_FastAPI.ipynb) |
 
@@ -14,9 +15,10 @@ Bộ 3 notebook **1 cell duy nhất** chạy mượt trên **Google Colab Free T
 1. Nhấn nút **Open In Colab** ở notebook bạn muốn dùng.
 2. Vào **Runtime → Change runtime type → T4 GPU**.
 3. Bấm **Play** ở **1 cell duy nhất** trong notebook.
-4. Nhấn nút **Mở Web UI** (`https://....free.pinggy.link`) hiện ra ở cuối cell.
+4. Nhấn link **Mở Web UI** (`https://....free.pinggy.link` hoặc `https://....gradio.live`) hiện ra ở cuối cell.
 
 ## Cấu trúc mã nguồn
+- `ACE_Step_1_5_Chucky_Gradio_T4.ipynb` — ACE-Step 1.5 Gradio UI gốc (5Hz LM, `pt`, T4-safe)
 - `ACE_Step_1_5_Colab_T4_FastAPI.ipynb` / `acestep_app.py` / `acestep_index.html` — ACE-Step 1.5 Studio
 - `Cover_Vi_Demucs_SeedVC_Colab_T4.ipynb` / `seedvc_app.py` / `seedvc_index.html` — AI Cover VN (`Demucs` + `YuE2` + `Seed-VC`)
 - `YuE2_Q8_0_Colab_T4_FastAPI.ipynb` / `app.py` / `index.html` — YuE2 Studio (ComfyUI FP16)
