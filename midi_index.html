@@ -460,7 +460,7 @@ async function loadLibrary() {
         <div class="track-meta"><span><b>🎧 ${it.title}</b></span><span>${it.created_at}</span></div>
         <audio controls preload="none" src="${it.url}"></audio>
         <div class="dl-grid">
-          <a class="btn btn-green btn-sm" href="${dlMix}">⬇ Tải bản Cover</a>
+          <a class="btn btn-green btn-sm" href="${dlMix}" target="_blank" rel="noopener">⬇ Tải bản Cover</a>
           <button class="btn btn-danger btn-sm" data-del="${it.id}">🗑 Xóa</button>
         </div>`;
     } else {
@@ -476,15 +476,15 @@ async function loadLibrary() {
         <audio controls preload="none" src="${f.preview_mp3}"></audio>
         <div class="lbl-mini">Beat gốc 100% (No Vocals):</div>
         <audio controls preload="none" src="${f.beat_mp3}"></audio>
-        <a class="btn btn-primary btn-sm" style="width:100%;margin-top:8px;" href="${dlZip}">📦 Tải trọn bộ ZIP (MIDI + UST + Beat MP3)</a>
+        <a class="btn btn-primary btn-sm" style="width:100%;margin-top:8px;" href="${dlZip}" target="_blank" rel="noopener">📦 Tải trọn bộ ZIP (MIDI + UST + Beat MP3)</a>
         <div class="dl-grid">
-          <a class="btn btn-cyan btn-sm" href="${dl("melody.mid")}">⬇ MIDI gốc (.mid)</a>
-          <a class="btn btn-green btn-sm" href="${dl("melody_vi_lyrics.mid")}">⬇ MIDI + Lời Việt</a>
-          <a class="btn btn-cyan btn-sm" href="${dl("melody_vi.ust")}">⬇ File .UST (OpenUtau)</a>
-          <a class="btn btn-outline btn-sm" href="${dl("beat.mp3")}">⬇ Beat MP3 (Nhẹ)</a>
-          <a class="btn btn-outline btn-sm" href="${dl("vocals.mp3")}">⬇ Vocal MP3 (Nhẹ)</a>
-          <a class="btn btn-outline btn-sm" href="${dl("beat.wav")}">⬇ Beat WAV (Gốc)</a>
-          <a class="btn btn-outline btn-sm" href="${dl("vocals.wav")}">⬇ Vocal WAV (Gốc)</a>
+          <a class="btn btn-cyan btn-sm" href="${dl("melody.mid")}" target="_blank" rel="noopener">⬇ MIDI gốc (.mid)</a>
+          <a class="btn btn-green btn-sm" href="${dl("melody_vi_lyrics.mid")}" target="_blank" rel="noopener">⬇ MIDI + Lời Việt</a>
+          <a class="btn btn-cyan btn-sm" href="${dl("melody_vi.ust")}" target="_blank" rel="noopener">⬇ File .UST (OpenUtau)</a>
+          <a class="btn btn-outline btn-sm" href="${dl("beat.mp3")}" target="_blank" rel="noopener">⬇ Beat MP3 (Nhẹ)</a>
+          <a class="btn btn-outline btn-sm" href="${dl("vocals.mp3")}" target="_blank" rel="noopener">⬇ Vocal MP3 (Nhẹ)</a>
+          <a class="btn btn-outline btn-sm" href="${dl("beat.wav")}" target="_blank" rel="noopener">⬇ Beat WAV (Gốc)</a>
+          <a class="btn btn-outline btn-sm" href="${dl("vocals.wav")}" target="_blank" rel="noopener">⬇ Vocal WAV (Gốc)</a>
           <button class="btn btn-danger btn-sm" data-del="${it.id}">🗑 Xóa gói này</button>
         </div>`;
     }

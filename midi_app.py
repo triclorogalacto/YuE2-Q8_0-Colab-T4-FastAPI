@@ -676,7 +676,7 @@ async def delete_item(item_id: str):
 
 
 @app.get("/api/download/{item_id}/{filename}")
-async def download_file(item_id: str, filename: str):
+def download_file(item_id: str, filename: str):
     safe_id = Path(item_id).name
     safe_name = Path(filename).name
     target = (OUT_DIR / safe_id / safe_name).resolve()
@@ -691,26 +691,28 @@ async def download_file(item_id: str, filename: str):
 
 
 @app.get("/api/download-zip/{item_id}")
-async def download_zip(item_id: str):
+def download_zip(item_id: str):
     safe_id = Path(item_id).name
     folder = (OUT_DIR / safe_id).resolve()
     if not str(folder).startswith(str(OUT_DIR.resolve())) or not folder.is_dir():
         raise HTTPException(status_code=404, detail="Không tìm thấy gói dữ liệu.")
     zip_path = folder / f"{safe_id}_pack.zip"
-    pack_files = [
-        "melody.mid",
-        "melody_vi_lyrics.mid",
-        "melody_vi.ust",
-        "melody_notes.csv",
-        "midi_preview.mp3",
-        "beat.mp3",
-        "vocals.mp3",
-    ]
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for fn in pack_files:
-            fp = folder / fn
-            if fp.is_file():
-                zf.write(fp, arcname=fn)
+    if not zip_path.is_file():
+        pack_files = [
+            "melody.mid",
+            "melody_vi_lyrics.mid",
+            "melody_vi.ust",
+            "melody_notes.csv",
+            "midi_preview.mp3",
+            "beat.mp3",
+            "vocals.mp3",
+        ]
+        # ZIP_STORED đóng gói tức thì (<0.1s), không nghẽn CPU hay timeout Pinggy/iOS
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
+            for fn in pack_files:
+                fp = folder / fn
+                if fp.is_file():
+                    zf.write(fp, arcname=fn)
     return FileResponse(
         path=str(zip_path),
         media_type="application/zip",
