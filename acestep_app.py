@@ -1,4 +1,6 @@
 import asyncio
+import ctypes
+import gc
 import json
 import os
 import random
@@ -94,6 +96,14 @@ def estimate_duration_from_lyrics(lyrics: str, bpm: Optional[int] = None) -> flo
     # Làm tròn lên bội số 5 giây và giữ trong khoảng an toàn [30, 240]
     est_rounded = float(((int(est) + 4) // 5) * 5)
     return max(30.0, min(240.0, est_rounded))
+
+
+def free_memory() -> None:
+    gc.collect()
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:
+        pass
 
 
 async def run_ace_job(
@@ -209,6 +219,8 @@ async def run_ace_job(
         job["status"] = "error"
         job["error"] = str(e)
         job["logs"].append(f"❌ Ngoại lệ: {e}")
+    finally:
+        free_memory()
 
 
 @app.get("/", response_class=HTMLResponse)
