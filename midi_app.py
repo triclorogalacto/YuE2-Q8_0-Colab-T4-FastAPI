@@ -520,14 +520,24 @@ _VI_ALL_ASCII_MAP = str.maketrans(
 def find_warble_bank() -> Optional[Path]:
     if not WARBLE_BANKS_DIR.exists():
         return None
-    submodel_names = {"dsdur", "dspitch", "dsvariance", "dsvocoder"}
-    candidates = []
+    submodel_names = {"dsdur", "dspitch", "dsvariance", "dsvocoder", "dsmain"}
+    # 1. Ưu tiên thư mục có character.yaml khai báo singer_type: diffsinger (chuẩn OpenUtau/warble)
+    for cy in sorted(WARBLE_BANKS_DIR.rglob("character.yaml")):
+        try:
+            txt = cy.read_text(encoding="utf-8", errors="ignore").lower()
+            if "diffsinger" in txt:
+                return cy.parent
+        except Exception:
+            pass
+    # 2. Fallback: thư mục có dsconfig.yaml ở ngoài các thư mục submodel
     for cfg in sorted(WARBLE_BANKS_DIR.rglob("dsconfig.yaml")):
-        parent = cfg.parent
-        if parent.name.lower() in submodel_names:
-            continue
-        candidates.append(parent)
-    return candidates[0] if candidates else None
+        if cfg.parent.name.lower() not in submodel_names:
+            return cfg.parent
+    # 3. Fallback cuối: nếu dsconfig.yaml nằm trong dsmain/ thì thư mục cha của dsmain là bank root
+    for cfg in sorted(WARBLE_BANKS_DIR.rglob("dsconfig.yaml")):
+        if cfg.parent.name.lower() == "dsmain":
+            return cfg.parent.parent
+    return None
 
 
 def load_vi_dict_graphemes(bank_dir: Path) -> set:
