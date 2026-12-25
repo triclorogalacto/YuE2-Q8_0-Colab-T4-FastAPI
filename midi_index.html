@@ -196,8 +196,14 @@
         <label for="singSource">Chọn gói MIDI đã tách ở Bước 1</label>
         <select id="singSource"><option value="">-- Hãy chạy Bước 1 để tách MIDI trước --</option></select>
 
-        <label for="singLyrics">Lời tiếng Việt để AI hát (1 chữ = 1 nốt nhạc)</label>
-        <textarea id="singLyrics" rows="6" placeholder="Dán lời tiếng Việt vào đây..."></textarea>
+        <label for="singLyrics">Lời tiếng Việt để AI hát (mỗi dòng = 1 câu nhạc)</label>
+        <textarea id="singLyrics" rows="6" placeholder="Dán lời tiếng Việt vào đây (mỗi dòng ứng với 1 câu hát)..."></textarea>
+
+        <label for="singAlign">Cách căn nhịp lời</label>
+        <select id="singAlign">
+          <option value="phrase" selected>Căn khóa theo từng câu nhạc (Khuyên dùng · Không trôi nhịp)</option>
+          <option value="linear">Gắn nối tiếp từng chữ (1 chữ = 1 nốt)</option>
+        </select>
 
         <div class="grid-2">
           <div>
@@ -532,6 +538,7 @@ $("btnSing").onclick = async () => {
   fd.append("source_id", srcId);
   fd.append("source_title", srcObj.title || srcId);
   fd.append("lyrics", lyr);
+  fd.append("align_mode", $("singAlign").value);
   fd.append("transpose", $("singTranspose").value);
   fd.append("min_note_ms", $("singMinNote").value);
   fd.append("steps", $("singSteps").value);
