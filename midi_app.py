@@ -189,7 +189,9 @@ def write_midi_with_lyrics(
         if t1 <= t0:
             t1 = t0 + 30
         if idx < len(syllables):
-            events.append((t0, 0, mido.MetaMessage("lyrics", text=syllables[idx], time=0)))
+            # mido mã hóa MetaMessage('lyrics') bằng latin-1 -> chuyển byte UTF-8 qua latin-1 để lưu đúng UTF-8 tiếng Việt trong file .mid
+            utf8_as_latin1 = syllables[idx].encode("utf-8").decode("latin-1")
+            events.append((t0, 0, mido.MetaMessage("lyrics", text=utf8_as_latin1, time=0)))
             assigned += 1
         events.append((t0, 1, mido.Message("note_on", note=n["pitch"], velocity=min(127, max(40, n["velocity"])), time=0)))
         events.append((t1, 2, mido.Message("note_off", note=n["pitch"], velocity=0, time=0)))
