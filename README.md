@@ -1,28 +1,22 @@
-# YuE2 Studio (ComfyUI FP16 + FastAPI) — Google Colab T4
+# AI Music & Cover Studio — Google Colab T4 (FastAPI Mobile UI + Pinggy)
 
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/subelips/YuE2-Q8_0-Colab-T4-FastAPI/blob/main/YuE2_Q8_0_Colab_T4_FastAPI.ipynb)
+Bộ 3 notebook **1 cell duy nhất** chạy mượt trên **Google Colab Free T4 GPU**, kèm giao diện **FastAPI Mobile Web UI** (gọn, khóa chặt thanh trên/dưới `100dvh`, toàn bộ tham số dạng `<select>`) và **Pinggy Tunnel**.
 
-Chạy **YuE2-3B** trên **GPU Tesla T4** miễn phí của Google Colab qua backend **ComfyUI headless** (tối ưu từ [`YuE2 Cover Music Studio`](https://github.com/AICHUCKY/Ai-with-Chucky-Colab-Notebooks/blob/main/YuE2%20Cover%20Music%20Studio.ipynb)), **không cần biên dịch C++/CUDA** nên cài đặt rất nhanh, kèm **Web UI xây bằng FastAPI** và **Pinggy Tunnel**.
+## Mở trực tiếp trên Google Colab
 
-## Tính năng
-- **Text-to-Music / Lyrics-to-Song** (48 kHz stereo, xuất MP3 320k / WAV / FLAC)
-- **AI Music Cover** (Upload MP3/WAV/FLAC → `SheetSage2AudioToABC` → `YuE2GenerateMusic`)
-- **Preset thể loại & giọng hát** (`Acoustic Folk`, `Synthwave`, `Jazz Lounge`, `Deep Male Baritone`, `Airy Dream-Pop Female Soprano`...)
-- **Chỉnh sửa ABC Score thủ công** & **nạp lại cấu hình** từ thư viện bài hát
-- **Tối ưu RAM/VRAM cho Colab Free T4:**
-  - `MALLOC_TRIM_THRESHOLD_=65536`
-  - `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`
-  - Cờ ComfyUI: `--force-fp16 --reserve-vram 1.0 --dont-upcast-attention`
-  - Tự gọi `POST /free` giải phóng `SheetSage2` ngay sau khi trích xuất ABC xong
-- **Public URL bằng Pinggy:** `ssh -p 443 -R0:localhost:8000 free.pinggy.io`
+| Notebook | Mô tả | Mở Colab |
+|---|---|---|
+| **`ACE_Step_1_5_Colab_T4_FastAPI.ipynb`** | ACE-Step 1.5 (`acestep-v15-turbo`), hỗ trợ `cover` + `text2music` tiếng Việt (`vi`), chạy `torch.float32` ổn định trên T4 | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/triclorogalacto/YuE2-Q8_0-Colab-T4-FastAPI/blob/main/ACE_Step_1_5_Colab_T4_FastAPI.ipynb) |
+| **`Cover_Vi_Demucs_SeedVC_Colab_T4.ipynb`** | Pipeline `Demucs` (tách beat/vocal) + `YuE2` (tự tạo vocal Việt) + `Seed-VC` (đổi màu giọng) + `ffmpeg` mix | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/triclorogalacto/YuE2-Q8_0-Colab-T4-FastAPI/blob/main/Cover_Vi_Demucs_SeedVC_Colab_T4.ipynb) |
+| **`YuE2_Q8_0_Colab_T4_FastAPI.ipynb`** | YuE2 Studio chạy qua backend ComfyUI FP16 headless (Text-to-Music & AI Cover với `SheetSage2`) | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/triclorogalacto/YuE2-Q8_0-Colab-T4-FastAPI/blob/main/YuE2_Q8_0_Colab_T4_FastAPI.ipynb) |
 
 ## Cách sử dụng
-1. Nhấn nút **Open In Colab** ở trên.
+1. Nhấn nút **Open In Colab** ở notebook bạn muốn dùng.
 2. Vào **Runtime → Change runtime type → T4 GPU**.
-3. Bấm **Play** ở **1 cell duy nhất** trong notebook (tự động cài đặt, tải model, tạo Web UI mobile, bật server & mở link Pinggy).
+3. Bấm **Play** ở **1 cell duy nhất** trong notebook.
 4. Nhấn nút **Mở Web UI** (`https://....free.pinggy.link`) hiện ra ở cuối cell.
 
 ## Cấu trúc mã nguồn
-- `YuE2_Q8_0_Colab_T4_FastAPI.ipynb` — Notebook Google Colab **1 cell duy nhất**
-- `app.py` — Backend FastAPI điều khiển ComfyUI qua HTTP + WebSocket
-- `index.html` — Giao diện Web UI (Cover, Text-to-Music, Preset thể loại/giọng, Progress bar, Log & Thư viện)
+- `ACE_Step_1_5_Colab_T4_FastAPI.ipynb` / `acestep_app.py` / `acestep_index.html` — ACE-Step 1.5 Studio
+- `Cover_Vi_Demucs_SeedVC_Colab_T4.ipynb` / `seedvc_app.py` / `seedvc_index.html` — AI Cover VN (`Demucs` + `YuE2` + `Seed-VC`)
+- `YuE2_Q8_0_Colab_T4_FastAPI.ipynb` / `app.py` / `index.html` — YuE2 Studio (ComfyUI FP16)
