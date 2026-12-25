@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
   <meta name="theme-color" content="#0b0d13" />
-  <title>Vocal + Beat + MIDI Studio (Hướng 2)</title>
+  <title>Vocal + MIDI + DiffSinger VI Studio</title>
   <style>
     :root {
       --bg: #0b0d13; --surface: #141824; --surface-2: #1c2233; --border: #2a3248;
@@ -70,7 +70,7 @@
     .pill { display: inline-block; padding: 4px 9px; border-radius: 999px; background: rgba(34,211,238,.12); border: 1px solid rgba(34,211,238,.35); color: var(--cyan); font-size: 11.5px; margin-top: 6px; word-break: break-word; }
     .bar-wrap { width: 100%; height: 9px; border-radius: 999px; background: #0d111a; border: 1px solid var(--border); overflow: hidden; margin: 6px 0; }
     .bar { height: 100%; width: 0%; background: linear-gradient(90deg, var(--cyan), var(--pink)); transition: width .25s; }
-    pre.logs { background: #080a0f; border: 1px solid var(--border); border-radius: 10px; padding: 9px; min-height: 150px; max-height: 280px; overflow: auto; font-size: 11px; color: #b7c3da; margin: 0; white-space: pre-wrap; word-break: break-word; }
+    pre.logs { background: #080a0f; border: 1px solid var(--border); border-radius: 10px; padding: 9px; min-height: 140px; max-height: 260px; overflow: auto; font-size: 11px; color: #b7c3da; margin: 0; white-space: pre-wrap; word-break: break-word; }
     .track { background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; padding: 10px; margin-bottom: 9px; }
     .track-meta { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); margin-bottom: 4px; gap: 6px; flex-wrap: wrap; }
     .dl-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 7px; }
@@ -82,12 +82,12 @@
       padding-bottom: env(safe-area-inset-bottom);
       background: rgba(14,17,26,.98); backdrop-filter: blur(16px);
       border-top: 1px solid var(--border);
-      display: grid; grid-template-columns: repeat(3, 1fr);
+      display: grid; grid-template-columns: repeat(4, 1fr);
     }
-    .nav-btn { border: 0; background: transparent; color: var(--muted); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 10.5px; font-weight: 600; cursor: pointer; position: relative; }
-    .nav-btn .ico { font-size: 18px; line-height: 1; }
+    .nav-btn { border: 0; background: transparent; color: var(--muted); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 10px; font-weight: 600; cursor: pointer; position: relative; }
+    .nav-btn .ico { font-size: 17px; line-height: 1; }
     .nav-btn.active { color: #fff; }
-    .nav-btn.active::before { content: ""; position: absolute; top: 0; width: 32px; height: 2.5px; border-radius: 0 0 4px 4px; background: linear-gradient(90deg, var(--cyan), var(--purple)); }
+    .nav-btn.active::before { content: ""; position: absolute; top: 0; width: 28px; height: 2.5px; border-radius: 0 0 4px 4px; background: linear-gradient(90deg, var(--cyan), var(--purple)); }
     .toast {
       position: fixed; left: 50%; bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + 10px); transform: translateX(-50%);
       background: #1e293b; border: 1px solid var(--cyan); color: #fff; padding: 8px 13px; border-radius: 10px; font-size: 12.5px; display: none; z-index: 60; max-width: calc(100vw - 24px);
@@ -105,7 +105,7 @@
       <div class="brand">
         <div class="ico-box">🎹</div>
         <div>
-          <div class="b-title">Vocal + Beat + MIDI Studio</div>
+          <div class="b-title">Vocal + MIDI + DiffSinger VI</div>
           <div class="b-sub"><span id="dot" class="dot"></span><span id="srvText">Đang kiểm tra...</span></div>
         </div>
       </div>
@@ -117,14 +117,11 @@
     <!-- TAB 1: TÁCH BEAT/VOCAL & XUẤT MIDI -->
     <section id="view-extract" class="view active">
       <div class="card">
-        <div class="card-title">1. Tải bài hát gốc (Nhạc Trung / bất kỳ)</div>
-        <p class="hint">Hệ thống dùng <b>Demucs</b> tách beat gốc 100% + <b>GAME AI</b> trích MIDI giai điệu chuẩn cho <b>ACE Studio / Synthesizer V / OpenUtau (DiffSinger)</b>.</p>
+        <div class="card-title">Bước 1 · Tải bài gốc → Tách Beat & Xuất MIDI</div>
+        <p class="hint"><b>Demucs</b> tách beat gốc 100% + <b>GAME AI</b> trích MIDI giai điệu gốc cực chuẩn.</p>
         <input id="srcFile" type="file" accept=".mp3,.wav,.flac,.m4a,.aac,.ogg,.opus,.mp4,.webm" />
         <div id="srcBadge" class="pill" style="display:none;"></div>
-      </div>
 
-      <div class="card">
-        <div class="card-title">2. Tùy chọn tách MIDI & Gắn lời Việt</div>
         <div class="grid-2">
           <div>
             <label for="lang">Ngôn ngữ bài gốc</label>
@@ -133,14 +130,14 @@
               <option value="en">English (en)</option>
               <option value="ja">日本語 (ja)</option>
               <option value="ko">한국어 (ko)</option>
-              <option value="auto">Tự động (Universal)</option>
+              <option value="auto">Tự động</option>
             </select>
           </div>
           <div>
             <label for="demucs">Model tách Vocal</label>
             <select id="demucs">
-              <option value="htdemucs" selected>htdemucs (Nhanh · Sạch)</option>
-              <option value="htdemucs_ft">htdemucs_ft (Cực sạch · Chậm hơn)</option>
+              <option value="htdemucs" selected>htdemucs (Nhanh)</option>
+              <option value="htdemucs_ft">htdemucs_ft (Cực sạch)</option>
             </select>
           </div>
         </div>
@@ -149,60 +146,147 @@
           <div>
             <label for="segTh">Độ nhạy chia nốt</label>
             <select id="segTh">
-              <option value="0.15">0.15 (Chi tiết nhiều nốt luyến)</option>
-              <option value="0.2" selected>0.20 (Cân bằng · Khuyên dùng)</option>
+              <option value="0.15">0.15 (Nhiều nốt luyến)</option>
+              <option value="0.2" selected>0.20 (Cân bằng)</option>
               <option value="0.3">0.30 (Gọn, ít nốt vụn)</option>
             </select>
           </div>
           <div>
-            <label for="nsteps">Độ mịn GAME (Steps)</label>
+            <label for="nsteps">Độ mịn GAME</label>
             <select id="nsteps">
               <option value="4">4 (Nhanh)</option>
-              <option value="8" selected>8 (Chuẩn · Khuyên dùng)</option>
-              <option value="16">16 (Chính xác tối đa)</option>
+              <option value="8" selected>8 (Chuẩn)</option>
+              <option value="16">16 (Tối đa)</option>
             </select>
           </div>
         </div>
 
         <label for="bpmOv">BPM xuất MIDI</label>
         <select id="bpmOv">
-          <option value="0" selected>Tự động đo BPM từ nhạc gốc</option>
+          <option value="0" selected>Tự động đo BPM</option>
           <option value="65">65 BPM</option>
           <option value="72">72 BPM</option>
-          <option value="80">80 BPM</option>
-          <option value="90">90 BPM</option>
-          <option value="100">100 BPM</option>
+          <option value="76">76 BPM</option>
+          <option value="84">84 BPM</option>
+          <option value="96">96 BPM</option>
           <option value="110">110 BPM</option>
           <option value="120">120 BPM</option>
         </select>
 
-        <label for="lyrics">Lời tiếng Việt (tùy chọn — tự gắn từng chữ lên từng nốt MIDI & UST)</label>
-        <textarea id="lyrics" rows="5" placeholder="Dán lời tiếng Việt vào đây (mỗi chữ sẽ tự gắn lần lượt lên các nốt MIDI & file .ust cho OpenUtau / ACE Studio)..."></textarea>
+        <label for="lyrics">Lời tiếng Việt (sẽ tự chuyển sang tab AI Hát)</label>
+        <textarea id="lyrics" rows="4" placeholder="Dán lời tiếng Việt vào đây (không cần dấu câu, mỗi chữ ứng với 1 nốt nhạc)..."></textarea>
 
-        <button id="btnExtract" class="btn btn-primary" style="margin-top:11px;">🎹 Tách Beat + Xuất MIDI & UST</button>
+        <button id="btnExtract" class="btn btn-primary" style="margin-top:11px;">🎹 Tách Beat + Xuất MIDI</button>
       </div>
 
       <div class="card">
-        <div class="card-title"><span>📟 Tiến trình</span><span id="pctText" style="color:var(--cyan);">0%</span></div>
+        <div class="card-title"><span>📟 Tiến trình Bước 1</span><span id="pctText" style="color:var(--cyan);">0%</span></div>
         <div id="stageLabel" style="font-size:12.5px;font-weight:600;margin-bottom:4px;">Sẵn sàng</div>
         <div class="bar-wrap"><div id="bar" class="bar"></div></div>
         <pre id="logs" class="logs"></pre>
       </div>
     </section>
 
-    <!-- TAB 2: TRỘN VOCAL VIỆT + BEAT GỐC -->
+    <!-- TAB 2: AI HÁT TIẾNG VIỆT BẰNG DIFFSINGER -->
+    <section id="view-sing" class="view">
+      <div class="card">
+        <div class="card-title">Bước 2 · 🎤 AI Hát Tiếng Việt (DiffSinger ONNX)</div>
+        <p class="hint">Dùng <b>DiffSinger tiếng Việt (LIEE + dsdict-vi)</b> hát trực tiếp từ MIDI gốc trên Colab — <b>khóa cứng từng nốt, 0% cắt chữ</b>, tự động trộn vào Beat gốc 100%!</p>
+
+        <label for="singSource">Chọn gói MIDI đã tách ở Bước 1</label>
+        <select id="singSource"><option value="">-- Hãy chạy Bước 1 để tách MIDI trước --</option></select>
+
+        <label for="singLyrics">Lời tiếng Việt để AI hát (1 chữ = 1 nốt nhạc)</label>
+        <textarea id="singLyrics" rows="6" placeholder="Dán lời tiếng Việt vào đây..."></textarea>
+
+        <div class="grid-2">
+          <div>
+            <label for="singTranspose">Quãng giọng (Transpose)</label>
+            <select id="singTranspose">
+              <option value="auto" selected>Tự động khớp giọng AI</option>
+              <option value="0">Giữ nguyên gốc (0)</option>
+              <option value="12">+12 (+1 quãng tám · Nam→Nữ)</option>
+              <option value="5">+5 semitones</option>
+              <option value="3">+3 semitones</option>
+              <option value="-3">-3 semitones</option>
+              <option value="-5">-5 semitones</option>
+              <option value="-12">-12 (-1 quãng tám)</option>
+            </select>
+          </div>
+          <div>
+            <label for="singMinNote">Lọc nốt vụn / luyến ngắn</label>
+            <select id="singMinNote">
+              <option value="0">Tắt (Giữ mọi nốt)</option>
+              <option value="70" selected>Gộp nốt &lt; 70ms (Khuyên dùng)</option>
+              <option value="110">Gộp nốt &lt; 110ms (Rõ từng chữ)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div>
+            <label for="singSteps">Độ mịn DiffSinger</label>
+            <select id="singSteps">
+              <option value="10">10 steps (Nhanh)</option>
+              <option value="20" selected>20 steps (Chuẩn · Khuyên dùng)</option>
+              <option value="35">35 steps (Chất lượng cao)</option>
+            </select>
+          </div>
+          <div>
+            <label for="singAutoMix">Tự trộn vào Beat gốc</label>
+            <select id="singAutoMix">
+              <option value="1" selected>Có (Ra thẳng bản Cover)</option>
+              <option value="0">Không (Chỉ lấy Vocal AI)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div>
+            <label for="singFx">Hiệu ứng giọng khi trộn</label>
+            <select id="singFx">
+              <option value="warm" selected>Ấm nhẹ + Phòng nhỏ</option>
+              <option value="ballad">Vang Ballad</option>
+              <option value="clean">Sạch (Không FX)</option>
+            </select>
+          </div>
+          <div>
+            <label for="singVDb">Âm lượng Vocal AI</label>
+            <select id="singVDb">
+              <option value="0">0 dB</option>
+              <option value="2" selected>+2.0 dB (Rõ giọng)</option>
+              <option value="4">+4.0 dB</option>
+            </select>
+          </div>
+        </div>
+
+        <button id="btnSing" class="btn btn-primary" style="margin-top:11px;">🎤 AI Hát Tiếng Việt + Trộn Beat Gốc</button>
+      </div>
+
+      <div class="card">
+        <div class="card-title"><span>📟 Tiến trình DiffSinger</span><span id="singPct" style="color:var(--cyan);">0%</span></div>
+        <div id="singStage" style="font-size:12.5px;font-weight:600;margin-bottom:4px;">Sẵn sàng</div>
+        <div class="bar-wrap"><div id="singBar" class="bar"></div></div>
+        <pre id="singLogs" class="logs"></pre>
+      </div>
+    </section>
+
+    <!-- TAB 3: TRỘN VOCAL VIỆT + BEAT GỐC THỦ CÔNG -->
     <section id="view-mix" class="view">
       <div class="card">
-        <div class="card-title">🎚️ Trộn Vocal tiếng Việt + Beat gốc</div>
-        <p class="hint">Sau khi xuất file Vocal từ <b>ACE Studio / Synthesizer V / OpenUtau</b> (hoặc thu âm), tải lên đây để ghép chuẩn vào Beat gốc 100%.</p>
+        <div class="card-title">🎚️ Trộn lại Vocal + Beat (Tinh chỉnh EQ/Offset)</div>
+        <p class="hint">Chọn sẵn Vocal AI vừa tạo hoặc tải file Vocal âm thanh (WAV/MP3/M4A) để trộn lại với Beat gốc.</p>
 
         <label for="beatSelect">Chọn Beat gốc (đã tách ở Bước 1)</label>
-        <select id="beatSelect"><option value="">-- Chưa có beat (hoặc tải file bên dưới) --</option></select>
+        <select id="beatSelect"><option value="">-- Chọn Beat --</option></select>
 
         <label for="beatUpload">Hoặc tải file Beat khác (tùy chọn)</label>
         <input id="beatUpload" type="file" accept=".mp3,.wav,.flac,.m4a,.aac,.ogg,.opus" />
 
-        <label for="vocalUpload">Tải file Vocal tiếng Việt (WAV/MP3/FLAC/M4A)</label>
+        <label for="vocalSelect">Chọn Vocal AI đã tạo (ở Bước 2)</label>
+        <select id="vocalSelect"><option value="">-- Chưa có Vocal AI (hoặc tải file bên dưới) --</option></select>
+
+        <label for="vocalUpload">Hoặc tải file Vocal khác (WAV/MP3/FLAC/M4A)</label>
         <input id="vocalUpload" type="file" accept=".mp3,.wav,.flac,.m4a,.aac,.ogg,.opus" />
         <div id="vocalBadge" class="pill" style="display:none;"></div>
 
@@ -212,16 +296,15 @@
             <select id="vDb">
               <option value="-2">-2 dB</option>
               <option value="0">0 dB</option>
-              <option value="1.5" selected>+1.5 dB (Rõ giọng)</option>
-              <option value="3">+3.0 dB</option>
-              <option value="5">+5.0 dB</option>
+              <option value="2" selected>+2.0 dB (Rõ giọng)</option>
+              <option value="4">+4.0 dB</option>
             </select>
           </div>
           <div>
             <label for="bDb">Âm lượng Beat</label>
             <select id="bDb">
               <option value="-4">-4 dB</option>
-              <option value="-1.5" selected>-1.5 dB (Cân bằng)</option>
+              <option value="-1.5" selected>-1.5 dB</option>
               <option value="0">0 dB</option>
             </select>
           </div>
@@ -231,21 +314,21 @@
           <div>
             <label for="fxPreset">Xử lý giọng (FX)</label>
             <select id="fxPreset">
-              <option value="clean">Sạch (Không FX)</option>
+              <option value="clean">Sạch</option>
               <option value="warm" selected>Ấm nhẹ + Phòng nhỏ</option>
-              <option value="ballad">Vang Ballad (Sân khấu)</option>
+              <option value="ballad">Vang Ballad</option>
             </select>
           </div>
           <div>
             <label for="offsetMs">Chỉnh lệch nhịp Vocal</label>
             <select id="offsetMs">
-              <option value="-200">-200 ms (Sớm hơn)</option>
+              <option value="-200">-200 ms</option>
               <option value="-100">-100 ms</option>
               <option value="-50">-50 ms</option>
               <option value="0" selected>0 ms (Khớp sẵn)</option>
               <option value="50">+50 ms</option>
               <option value="100">+100 ms</option>
-              <option value="200">+200 ms (Trễ hơn)</option>
+              <option value="200">+200 ms</option>
             </select>
           </div>
         </div>
@@ -261,11 +344,11 @@
       </div>
     </section>
 
-    <!-- TAB 3: THƯ VIỆN KẾT QUẢ -->
+    <!-- TAB 4: THƯ VIỆN KẾT QUẢ -->
     <section id="view-lib" class="view">
       <div class="card">
         <div class="card-title">
-          <span>📦 Thư viện MIDI / Beat / Mix</span>
+          <span>📦 Thư viện Cover / Vocal AI / MIDI</span>
           <button id="btnRefresh" class="btn btn-outline btn-sm">Làm mới</button>
         </div>
         <div id="library"><p class="hint">Chưa có kết quả nào.</p></div>
@@ -277,15 +360,18 @@
 
   <nav class="bottom-nav">
     <button class="nav-btn active" data-t="view-extract"><span class="ico">🎹</span><span>Xuất MIDI</span></button>
+    <button class="nav-btn" data-t="view-sing"><span class="ico">🎤</span><span>AI Hát</span></button>
     <button class="nav-btn" data-t="view-mix"><span class="ico">🎚️</span><span>Trộn nhạc</span></button>
     <button class="nav-btn" data-t="view-lib"><span class="ico">📦</span><span>Thư viện</span></button>
   </nav>
 
 <script>
 const $ = id => document.getElementById(id);
-let srcPath = "", srcName = "", customBeatPath = "", vocalMixPath = "", pollTimer = null, toastTimer = null;
+let srcPath = "", srcName = "", customBeatPath = "", vocalMixPath = "";
+let pollExtract = null, pollSing = null, toastTimer = null;
+let extractItemsMap = {};
 
-function toast(msg, ms = 2600) {
+function toast(msg, ms = 2800) {
   const t = $("toast"); t.textContent = msg; t.style.display = "block";
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.style.display = "none", ms);
 }
@@ -305,7 +391,7 @@ async function checkHealth() {
     const d = await r.json();
     if (r.ok && d.game_ready) {
       $("dot").className = "dot ok";
-      $("srvText").textContent = "Demucs + GAME sẵn sàng";
+      $("srvText").textContent = d.diffsinger_ready ? "GAME + DiffSinger VI sẵn sàng" : "GAME sẵn sàng (Chưa cài DiffSinger)";
     } else {
       $("dot").className = "dot err";
       $("srvText").textContent = "Thiếu model GAME";
@@ -323,7 +409,6 @@ $("btnFree").onclick = async () => {
 async function uploadToServer(file) {
   let blobToSend = file;
   try {
-    // Trên trình duyệt IPA / zcontainer (iOS WKWebView), đọc arrayBuffer trước giúp tránh lỗi gửi file rỗng/đứt stream
     const buf = await file.arrayBuffer();
     if (!buf || buf.byteLength === 0) {
       throw new Error("Trình duyệt không đọc được dữ liệu file (0 byte — lỗi sandbox zcontainer). Hãy mở link bằng Safari gốc của iPhone.");
@@ -380,6 +465,13 @@ $("vocalUpload").onchange = async () => {
   } catch (e) { toast("❌ " + e.message, 6000); }
 };
 
+$("singSource").onchange = () => {
+  const it = extractItemsMap[$("singSource").value];
+  if (it && it.lyrics && !$("singLyrics").value.trim()) {
+    $("singLyrics").value = it.lyrics;
+  }
+};
+
 $("btnExtract").onclick = async () => {
   if (!srcPath) { toast("⚠️ Vui lòng tải bài hát gốc trước!"); return; }
   const fd = new FormData();
@@ -401,8 +493,8 @@ $("btnExtract").onclick = async () => {
     const r = await fetch("/api/extract", { method: "POST", body: fd });
     const d = await r.json();
     if (!r.ok) throw new Error(d.detail || "Lỗi API");
-    if (pollTimer) clearInterval(pollTimer);
-    pollTimer = setInterval(async () => {
+    if (pollExtract) clearInterval(pollExtract);
+    pollExtract = setInterval(async () => {
       try {
         const jd = await (await fetch(`/api/job/${d.job_id}`)).json();
         $("stageLabel").textContent = jd.stage || jd.status;
@@ -411,15 +503,17 @@ $("btnExtract").onclick = async () => {
         $("logs").textContent = (jd.logs || []).join("\n");
         $("logs").scrollTop = $("logs").scrollHeight;
         if (jd.status === "done") {
-          clearInterval(pollTimer); $("btnExtract").disabled = false;
-          await loadLibrary(); toast(`🎉 Xong trong ${jd.elapsed}s!`, 3200);
-          if (isMobile()) goTab("view-lib");
+          clearInterval(pollExtract); $("btnExtract").disabled = false;
+          if ($("lyrics").value.trim()) $("singLyrics").value = $("lyrics").value;
+          await loadLibrary();
+          toast(`🎉 Tách xong MIDI trong ${jd.elapsed}s! Sang tab AI Hát ngay.`, 3500);
+          if (isMobile()) goTab("view-sing");
         } else if (jd.status === "error") {
-          clearInterval(pollTimer); $("btnExtract").disabled = false;
+          clearInterval(pollExtract); $("btnExtract").disabled = false;
           toast("❌ " + (jd.error || "Có lỗi"), 4500);
         }
       } catch {
-        clearInterval(pollTimer); $("btnExtract").disabled = false;
+        clearInterval(pollExtract); $("btnExtract").disabled = false;
       }
     }, 1500);
   } catch (e) {
@@ -427,14 +521,69 @@ $("btnExtract").onclick = async () => {
   }
 };
 
+$("btnSing").onclick = async () => {
+  const srcId = $("singSource").value;
+  if (!srcId) { toast("⚠️ Chưa có gói MIDI! Hãy chạy Bước 1 trước."); return; }
+  const lyr = $("singLyrics").value.trim();
+  if (!lyr) { toast("⚠️ Vui lòng nhập lời tiếng Việt!"); return; }
+  const srcObj = extractItemsMap[srcId] || {};
+
+  const fd = new FormData();
+  fd.append("source_id", srcId);
+  fd.append("source_title", srcObj.title || srcId);
+  fd.append("lyrics", lyr);
+  fd.append("transpose", $("singTranspose").value);
+  fd.append("min_note_ms", $("singMinNote").value);
+  fd.append("steps", $("singSteps").value);
+  fd.append("auto_mix", $("singAutoMix").value);
+  fd.append("fx_preset", $("singFx").value);
+  fd.append("vocal_db", $("singVDb").value);
+
+  $("btnSing").disabled = true;
+  $("singBar").style.width = "8%"; $("singPct").textContent = "8%";
+  $("singStage").textContent = "Đang khởi chạy DiffSinger tiếng Việt...";
+  $("singLogs").textContent = "";
+
+  try {
+    const r = await fetch("/api/sing", { method: "POST", body: fd });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || "Lỗi gọi DiffSinger");
+    if (pollSing) clearInterval(pollSing);
+    pollSing = setInterval(async () => {
+      try {
+        const jd = await (await fetch(`/api/job/${d.job_id}`)).json();
+        $("singStage").textContent = jd.stage || jd.status;
+        $("singBar").style.width = (jd.progress || 0) + "%";
+        $("singPct").textContent = (jd.progress || 0) + "%";
+        $("singLogs").textContent = (jd.logs || []).join("\n");
+        $("singLogs").scrollTop = $("singLogs").scrollHeight;
+        if (jd.status === "done") {
+          clearInterval(pollSing); $("btnSing").disabled = false;
+          await loadLibrary();
+          toast(`🎉 DiffSinger hát xong trong ${jd.elapsed}s!`, 3500);
+          if (isMobile()) goTab("view-lib");
+        } else if (jd.status === "error") {
+          clearInterval(pollSing); $("btnSing").disabled = false;
+          toast("❌ " + (jd.error || "DiffSinger lỗi"), 5000);
+        }
+      } catch {
+        clearInterval(pollSing); $("btnSing").disabled = false;
+      }
+    }, 1500);
+  } catch (e) {
+    $("btnSing").disabled = false; toast("❌ " + e.message, 4500);
+  }
+};
+
 $("btnMix").onclick = async () => {
   const beatPath = customBeatPath || $("beatSelect").value;
+  const vocalPath = vocalMixPath || $("vocalSelect").value;
   if (!beatPath) { toast("⚠️ Chưa chọn hoặc tải Beat gốc!"); return; }
-  if (!vocalMixPath) { toast("⚠️ Chưa tải file Vocal tiếng Việt!"); return; }
+  if (!vocalPath) { toast("⚠️ Chưa chọn Vocal AI hoặc tải file Vocal!"); return; }
   $("btnMix").disabled = true;
   const fd = new FormData();
   fd.append("beat_path", beatPath);
-  fd.append("vocal_path", vocalMixPath);
+  fd.append("vocal_path", vocalPath);
   fd.append("vocal_db", $("vDb").value);
   fd.append("beat_db", $("bDb").value);
   fd.append("fx_preset", $("fxPreset").value);
@@ -449,7 +598,7 @@ $("btnMix").onclick = async () => {
     toast("🎉 Trộn xong bản Cover hoàn chỉnh!");
     if (isMobile()) goTab("view-lib");
   } catch (e) {
-    toast("❌ " + e.message, 4000);
+    toast("❌ " + e.message, 5000);
   } finally {
     $("btnMix").disabled = false;
   }
@@ -459,24 +608,65 @@ async function loadLibrary() {
   const d = await (await fetch("/api/library")).json();
   const box = $("library");
   const beatSel = $("beatSelect");
+  const singSel = $("singSource");
+  const vocalSel = $("vocalSelect");
   const items = d.items || [];
 
+  extractItemsMap = {};
   beatSel.innerHTML = '<option value="">-- Chọn Beat đã tách --</option>';
-  items.filter(i => i.kind === "extract" && i.beat_wav_path).forEach(it => {
-    const opt = document.createElement("option");
-    opt.value = it.beat_wav_path;
-    opt.textContent = `${it.title} (${it.bpm} BPM · ${it.keyscale})`;
-    beatSel.appendChild(opt);
+  singSel.innerHTML = '<option value="">-- Chọn gói MIDI đã tách --</option>';
+  vocalSel.innerHTML = '<option value="">-- Chọn Vocal AI đã tạo (hoặc tải file dưới) --</option>';
+
+  items.filter(i => i.kind === "extract").forEach(it => {
+    extractItemsMap[it.id] = it;
+    if (it.beat_wav_path) {
+      const o1 = document.createElement("option");
+      o1.value = it.beat_wav_path;
+      o1.textContent = `${it.title} (${it.bpm} BPM · ${it.keyscale})`;
+      beatSel.appendChild(o1);
+    }
+    const o2 = document.createElement("option");
+    o2.value = it.id;
+    o2.textContent = `${it.title} (${it.note_count} nốt · ${it.bpm} BPM)`;
+    singSel.appendChild(o2);
   });
+  items.filter(i => i.kind === "sing" && i.vocal_wav_path).forEach(it => {
+    const o3 = document.createElement("option");
+    o3.value = it.vocal_wav_path;
+    o3.textContent = `${it.title} (${it.created_at})`;
+    vocalSel.appendChild(o3);
+  });
+
   if (beatSel.options.length > 1) beatSel.selectedIndex = 1;
+  if (singSel.options.length > 1) {
+    singSel.selectedIndex = 1;
+    const first = extractItemsMap[singSel.value];
+    if (first && first.lyrics && !$("singLyrics").value.trim()) $("singLyrics").value = first.lyrics;
+  }
+  if (vocalSel.options.length > 1) vocalSel.selectedIndex = 1;
 
   if (!items.length) { box.innerHTML = '<p class="hint">Chưa có kết quả nào.</p>'; return; }
   box.innerHTML = "";
   items.forEach(it => {
     const div = document.createElement("div");
     div.className = "track";
-    if (it.kind === "mix") {
-      const dlMix = `/api/download/${encodeURIComponent(it.id)}/${encodeURIComponent(it.filename || "cover_final.mp3")}`;
+    const dl = name => `/api/download/${encodeURIComponent(it.id)}/${encodeURIComponent(name)}`;
+
+    if (it.kind === "sing") {
+      const f = it.files || {};
+      div.innerHTML = `
+        <div class="track-meta"><span><b>${it.title}</b></span><span>${it.note_count} nốt · ${it.shift >= 0 ? "+" : ""}${it.shift} st · ${it.elapsed}s</span></div>
+        ${f.cover_mp3 ? `<div class="lbl-mini">🎧 Bản Cover AI hoàn chỉnh (Vocal + Beat gốc):</div><audio controls preload="none" src="${f.cover_mp3}"></audio>` : ""}
+        <div class="lbl-mini">🎤 Vocal AI tiếng Việt (A cappella):</div>
+        <audio controls preload="none" src="${f.vocal_mp3}"></audio>
+        <div class="dl-grid">
+          ${f.cover_mp3 ? `<a class="btn btn-green btn-sm" href="${dl("cover_ai_vi.mp3")}" target="_blank" rel="noopener">⬇ Tải Cover MP3</a>` : ""}
+          <a class="btn btn-cyan btn-sm" href="${dl("vocal_ai_vi.mp3")}" target="_blank" rel="noopener">⬇ Vocal AI MP3</a>
+          <a class="btn btn-outline btn-sm" href="${dl("vocal_ai_vi.wav")}" target="_blank" rel="noopener">⬇ Vocal AI WAV</a>
+          <button class="btn btn-danger btn-sm" data-del="${it.id}">🗑 Xóa</button>
+        </div>`;
+    } else if (it.kind === "mix") {
+      const dlMix = dl(it.filename || "cover_final.mp3");
       div.innerHTML = `
         <div class="track-meta"><span><b>🎧 ${it.title}</b></span><span>${it.created_at}</span></div>
         <audio controls preload="none" src="${it.url}"></audio>
@@ -486,7 +676,6 @@ async function loadLibrary() {
         </div>`;
     } else {
       const f = it.files || {};
-      const dl = name => `/api/download/${encodeURIComponent(it.id)}/${encodeURIComponent(name)}`;
       const dlZip = `/api/download-zip/${encodeURIComponent(it.id)}`;
       div.innerHTML = `
         <div class="track-meta">
@@ -501,11 +690,9 @@ async function loadLibrary() {
         <div class="dl-grid">
           <a class="btn btn-cyan btn-sm" href="${dl("melody.mid")}" target="_blank" rel="noopener">⬇ MIDI gốc (.mid)</a>
           <a class="btn btn-green btn-sm" href="${dl("melody_vi_lyrics.mid")}" target="_blank" rel="noopener">⬇ MIDI + Lời Việt</a>
-          <a class="btn btn-cyan btn-sm" href="${dl("melody_vi.ust")}" target="_blank" rel="noopener">⬇ File .UST (OpenUtau)</a>
-          <a class="btn btn-outline btn-sm" href="${dl("beat.mp3")}" target="_blank" rel="noopener">⬇ Beat MP3 (Nhẹ)</a>
-          <a class="btn btn-outline btn-sm" href="${dl("vocals.mp3")}" target="_blank" rel="noopener">⬇ Vocal MP3 (Nhẹ)</a>
-          <a class="btn btn-outline btn-sm" href="${dl("beat.wav")}" target="_blank" rel="noopener">⬇ Beat WAV (Gốc)</a>
-          <a class="btn btn-outline btn-sm" href="${dl("vocals.wav")}" target="_blank" rel="noopener">⬇ Vocal WAV (Gốc)</a>
+          <a class="btn btn-cyan btn-sm" href="${dl("melody_vi.ust")}" target="_blank" rel="noopener">⬇ File .UST</a>
+          <a class="btn btn-outline btn-sm" href="${dl("beat.mp3")}" target="_blank" rel="noopener">⬇ Beat MP3</a>
+          <a class="btn btn-outline btn-sm" href="${dl("vocals.mp3")}" target="_blank" rel="noopener">⬇ Vocal gốc MP3</a>
           <button class="btn btn-danger btn-sm" data-del="${it.id}">🗑 Xóa gói này</button>
         </div>`;
     }

@@ -1,5 +1,6 @@
 import asyncio
 import ctypes
+import difflib
 import gc
 import json
 import math
@@ -17,6 +18,7 @@ import librosa
 import mido
 import numpy as np
 import soundfile as sf
+import yaml
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -27,6 +29,8 @@ OUT_DIR = WORK_DIR / "outputs"
 UI_DIR = Path("/content/vocal_midi_webui")
 GAME_DIR = Path("/content/GAME")
 GAME_MODEL_DIR = Path("/content/GAME_models")
+WARBLE_BANKS_DIR = Path("/content/warble_banks")
+WARBLE_VOCODERS_DIR = Path("/content/warble_vocoders")
 
 for d in (UPLOAD_DIR, OUT_DIR, UI_DIR):
     d.mkdir(parents=True, exist_ok=True)
@@ -467,7 +471,9 @@ async def run_extract_job(job_id: str, params: Dict[str, Any]) -> None:
             "syllable_count": len(syllables),
             "assigned_count": assigned,
             "elapsed": elapsed,
+            "lyrics": raw_lyrics,
             "beat_wav_path": str(beat_wav),
+            "melody_mid_path": str(melody_mid),
             "files": {
                 "melody_mid": f"/files/{job_id}/melody.mid",
                 "melody_vi_mid": f"/files/{job_id}/melody_vi_lyrics.mid",
@@ -498,6 +504,335 @@ async def run_extract_job(job_id: str, params: Dict[str, Any]) -> None:
         job["logs"].append("🧹 Đã xả sạch RAM & VRAM!")
 
 
+# ============================================================
+# DiffSinger Vietnamese Singing (warble + LIEE MM2.8 + dsdict-vi)
+# ============================================================
+_VI_TONE_STRIP_MAP = str.maketrans(
+    "áàảãạắằẳẵặấầẩẫậéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ",
+    "aaaaaăăăăăâââââeeeeeêêêêêiiiiioooooôôôôôơơơơơuuuuuưưưưưyyyyy",
+)
+_VI_ALL_ASCII_MAP = str.maketrans(
+    "áàảãạăắằẳẵặâấầẩẫậéèẻẽẹêếềểễệíìỉĩịóòỏõọôốồổỗộơớờởỡợúùủũụưứừửữựýỳỷỹỵđ",
+    "aaaaaaaaaaaaaaaaaeeeeeeeeeeeiiiiiooooooooooooooooouuuuuuuuuuuyyyyyd",
+)
+
+
+def find_warble_bank() -> Optional[Path]:
+    if not WARBLE_BANKS_DIR.exists():
+        return None
+    submodel_names = {"dsdur", "dspitch", "dsvariance", "dsvocoder"}
+    candidates = []
+    for cfg in sorted(WARBLE_BANKS_DIR.rglob("dsconfig.yaml")):
+        parent = cfg.parent
+        if parent.name.lower() in submodel_names:
+            continue
+        candidates.append(parent)
+    return candidates[0] if candidates else None
+
+
+def load_vi_dict_graphemes(bank_dir: Path) -> set:
+    graphemes = set()
+    for p in (
+        bank_dir / "dsdur" / "dsdict-vi.yaml",
+        bank_dir / "dsdict-vi.yaml",
+        bank_dir / "dsdur" / "dsdict.yaml",
+        bank_dir / "dsdict.yaml",
+    ):
+        if not p.is_file():
+            continue
+        try:
+            data = yaml.safe_load(p.read_text(encoding="utf-8", errors="ignore")) or {}
+            for entry in data.get("entries") or []:
+                g = entry.get("grapheme")
+                if g is not None:
+                    graphemes.add(str(g).strip().lower())
+            if graphemes:
+                break
+        except Exception:
+            pass
+    return graphemes
+
+
+def normalize_vi_syllable(word: str, valid_graphemes: set) -> Tuple[str, str]:
+    w = (word or "").strip().lower()
+    if not w:
+        return "a", "fallback"
+    if not valid_graphemes:
+        return w, "direct"
+    if w in valid_graphemes:
+        return w, "direct"
+
+    # Thử bỏ thanh điệu nhưng giữ nguyên ă/â/ê/ô/ơ/ư/đ (đúng theo cấu trúc dsdict-vi)
+    w_notone = w.translate(_VI_TONE_STRIP_MAP)
+    if w_notone in valid_graphemes:
+        return w_notone, "notone"
+
+    # Thử đổi i <-> y
+    alt_iy = w_notone.replace("y", "i") if "y" in w_notone else w_notone.replace("i", "y")
+    if alt_iy in valid_graphemes:
+        return alt_iy, "notone"
+
+    # Thử bỏ toàn bộ dấu phụ
+    w_ascii = w.translate(_VI_ALL_ASCII_MAP)
+    if w_ascii in valid_graphemes:
+        return w_ascii, "ascii"
+
+    # Tìm âm tiết gần nhất trong từ điển
+    close = difflib.get_close_matches(w_notone, valid_graphemes, n=1, cutoff=0.65)
+    if close:
+        return close[0], "fuzzy"
+    close2 = difflib.get_close_matches(w_ascii, valid_graphemes, n=1, cutoff=0.65)
+    if close2:
+        return close2[0], "fuzzy"
+    return "a", "fallback"
+
+
+def clean_and_transpose_notes(
+    notes: List[Dict[str, Any]],
+    min_note_ms: int = 70,
+    transpose_mode: str = "auto",
+) -> Tuple[List[Dict[str, Any]], int]:
+    if not notes:
+        return [], 0
+    min_sec = max(0.0, float(min_note_ms) / 1000.0)
+    cleaned: List[Dict[str, Any]] = []
+    for n in notes:
+        dur = n["end"] - n["start"]
+        if min_sec > 0 and dur < min_sec:
+            if cleaned and (n["start"] - cleaned[-1]["end"]) <= 0.06:
+                cleaned[-1]["end"] = max(cleaned[-1]["end"], n["end"])
+            continue
+        cleaned.append(dict(n))
+    if not cleaned:
+        cleaned = [dict(n) for n in notes]
+
+    # Tính độ dịch cao độ (semitones) để khớp quãng giọng LIEE (C3=48 .. G5=79, đẹp nhất ~60-69)
+    pitches = [n["pitch"] for n in cleaned]
+    median_p = float(np.median(pitches))
+    if transpose_mode == "auto":
+        shift = 0
+        if median_p < 54:
+            shift = 12
+        elif median_p > 74:
+            shift = -12
+    else:
+        try:
+            shift = int(transpose_mode)
+        except Exception:
+            shift = 0
+
+    for n in cleaned:
+        n["pitch"] = int(max(45, min(84, n["pitch"] + shift)))
+    return cleaned, shift
+
+
+def mix_audio_ffmpeg(
+    beat_path: Path,
+    vocal_path: Path,
+    out_file: Path,
+    vocal_db: float = 1.5,
+    beat_db: float = -1.5,
+    fx_preset: str = "warm",
+    offset_ms: int = 0,
+    ext: str = "mp3",
+) -> None:
+    v_filters = ["aformat=sample_rates=44100:channel_layouts=stereo"]
+    if offset_ms > 0:
+        v_filters.append(f"adelay={offset_ms}|{offset_ms}")
+    elif offset_ms < 0:
+        cut_s = abs(offset_ms) / 1000.0
+        v_filters.append(f"atrim=start={cut_s:.3f},asetpts=PTS-STARTPTS")
+
+    if fx_preset == "warm":
+        v_filters += [
+            "highpass=f=85",
+            "equalizer=f=3200:t=q:w=1.2:g=1.8",
+            "acompressor=threshold=-16dB:ratio=3:attack=10:release=120",
+            "aecho=0.8:0.75:35|70:0.16|0.09",
+        ]
+    elif fx_preset == "ballad":
+        v_filters += [
+            "highpass=f=85",
+            "equalizer=f=3500:t=q:w=1.2:g=2.2",
+            "acompressor=threshold=-18dB:ratio=3.2:attack=8:release=140",
+            "aecho=0.8:0.82:55|110|175:0.24|0.15|0.08",
+        ]
+    v_filters.append(f"volume={vocal_db}dB")
+
+    b_filters = [
+        "aformat=sample_rates=44100:channel_layouts=stereo",
+        f"volume={beat_db}dB",
+    ]
+    filter_complex = (
+        f"[0:a]{','.join(b_filters)}[b];"
+        f"[1:a]{','.join(v_filters)}[v];"
+        "[b][v]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.95[out]"
+    )
+
+    cmd = ["ffmpeg", "-y", "-i", str(beat_path), "-i", str(vocal_path), "-filter_complex", filter_complex, "-map", "[out]"]
+    if ext == "mp3":
+        cmd += ["-b:a", "320k"]
+    cmd.append(str(out_file))
+
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if proc.returncode != 0:
+        err = proc.stdout.decode("utf-8", errors="replace")[-800:]
+        raise RuntimeError(f"ffmpeg mix lỗi: {err}")
+
+
+async def run_sing_job(job_id: str, params: Dict[str, Any]) -> None:
+    job = JOBS[job_id]
+    started = time.time()
+    job_dir = OUT_DIR / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        bank_dir = find_warble_bank()
+        if bank_dir is None:
+            raise RuntimeError("Chưa cài voicebank DiffSinger tiếng Việt trong /content/warble_banks.")
+
+        src_id = params["source_id"]
+        src_folder = OUT_DIR / Path(src_id).name
+        melody_mid = src_folder / "melody.mid"
+        beat_wav = src_folder / "beat.wav"
+        if not melody_mid.is_file():
+            raise RuntimeError(f"Không tìm thấy melody.mid trong gói '{src_id}'.")
+
+        job["stage"] = "1/3 Chuẩn bị bản nhạc UST & từ điển tiếng Việt..."
+        job["progress"] = 12
+        raw_notes, bpm = await asyncio.to_thread(extract_notes_from_midi, melody_mid)
+        notes, shift = clean_and_transpose_notes(
+            raw_notes,
+            min_note_ms=int(params["min_note_ms"]),
+            transpose_mode=str(params["transpose"]),
+        )
+        raw_syllables = parse_vietnamese_syllables(params["lyrics"])
+        if not raw_syllables:
+            raise RuntimeError("Vui lòng nhập lời tiếng Việt để AI hát!")
+
+        valid_g = load_vi_dict_graphemes(bank_dir)
+        stats = {"direct": 0, "notone": 0, "ascii": 0, "fuzzy": 0, "fallback": 0}
+        mapped_syllables: List[str] = []
+        for s in raw_syllables:
+            tok, how = normalize_vi_syllable(s, valid_g)
+            stats[how] += 1
+            mapped_syllables.append(tok)
+
+        # Chỉ giữ số nốt tương ứng với lời Việt nếu lời ngắn hơn, hoặc lặp/kéo dài theo nốt gốc
+        sing_notes = notes[:len(mapped_syllables)] if len(mapped_syllables) < len(notes) else notes
+        ust_path = job_dir / "sing_vi.ust"
+        await asyncio.to_thread(write_ust_file, sing_notes, mapped_syllables, bpm, ust_path)
+
+        job["logs"].append(
+            f"[{time.strftime('%H:%M:%S')}] Nốt gốc: {len(raw_notes)} → sau lọc: {len(notes)} | "
+            f"Số chữ Việt: {len(mapped_syllables)} | Dịch quãng: {shift:+d} st | "
+            f"Khớp từ điển VI: direct={stats['direct']}, notone={stats['notone']}, fuzzy={stats['fuzzy']}, fallback={stats['fallback']}"
+        )
+
+        # 2. Chạy warble sing (DiffSinger ONNX subprocess -> tự xả RAM 100%)
+        job["stage"] = f"2/3 DiffSinger đang hát {len(sing_notes)} nốt tiếng Việt (steps={params['steps']})..."
+        job["progress"] = 35
+        vocal_wav = job_dir / "vocal_ai_vi.wav"
+
+        cmd = [
+            "warble", "sing", str(ust_path),
+            "--bank", str(bank_dir),
+            "--lang", "vi",
+            "--engine", "ds",
+            "--steps", str(int(params["steps"])),
+            "--allow-unknown",
+            "--provider", "cpu",
+            "--no-cache",
+            "--no-master",
+            "-o", str(vocal_wav),
+        ]
+        if WARBLE_VOCODERS_DIR.exists():
+            cmd += ["--vocoders", str(WARBLE_VOCODERS_DIR)]
+
+        env = os.environ.copy()
+        env["WARBLE_BANKS"] = str(WARBLE_BANKS_DIR)
+        env["WARBLE_VOCODERS"] = str(WARBLE_VOCODERS_DIR)
+        env["MPLBACKEND"] = "Agg"
+
+        job["logs"].append(f"▶️ [{time.strftime('%H:%M:%S')}] Khởi chạy DiffSinger ({bank_dir.name}, lang=vi)...")
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+        out_bytes, _ = await proc.communicate()
+        out_txt = (out_bytes or b"").decode("utf-8", errors="replace")
+        if proc.returncode != 0 or not vocal_wav.is_file():
+            raise RuntimeError(f"DiffSinger (warble) lỗi (code {proc.returncode}):\n{out_txt[-1600:]}")
+
+        # Xuất thêm MP3 nhẹ cho Vocal AI
+        vocal_mp3 = job_dir / "vocal_ai_vi.mp3"
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", str(vocal_wav), "-b:a", "256k", str(vocal_mp3)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+        )
+        job["logs"].append("✅ DiffSinger đã hát xong Vocal tiếng Việt — đã xả RAM!")
+
+        # 3. Tự động trộn với Beat gốc 100% nếu bật
+        cover_mp3 = job_dir / "cover_ai_vi.mp3"
+        has_cover = False
+        if params.get("auto_mix", True) and beat_wav.is_file():
+            job["stage"] = "3/3 Đang trộn Vocal AI vào Beat gốc 100%..."
+            job["progress"] = 85
+            await asyncio.to_thread(
+                mix_audio_ffmpeg,
+                beat_wav,
+                vocal_wav,
+                cover_mp3,
+                float(params.get("vocal_db", 2.0)),
+                float(params.get("beat_db", -1.5)),
+                str(params.get("fx_preset", "warm")),
+                0,
+                "mp3",
+            )
+            has_cover = True
+            job["logs"].append("🎧 Đã trộn xong bản Cover AI hoàn chỉnh với Beat gốc!")
+
+        elapsed = round(time.time() - started, 1)
+        entry = {
+            "id": job_id,
+            "kind": "sing",
+            "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "title": f"🎤 AI Cover VI — {params.get('source_title', src_id)}",
+            "source_id": src_id,
+            "note_count": len(sing_notes),
+            "shift": shift,
+            "elapsed": elapsed,
+            "vocal_wav_path": str(vocal_wav),
+            "files": {
+                "vocal_wav": f"/files/{job_id}/vocal_ai_vi.wav",
+                "vocal_mp3": f"/files/{job_id}/vocal_ai_vi.mp3",
+                "cover_mp3": f"/files/{job_id}/cover_ai_vi.mp3" if has_cover else "",
+                "sing_ust": f"/files/{job_id}/sing_vi.ust",
+            },
+        }
+        hist = load_history()
+        hist.insert(0, entry)
+        save_history(hist[:60])
+
+        job["result"] = entry
+        job["progress"] = 100
+        job["elapsed"] = elapsed
+        job["stage"] = "✅ Hoàn tất!"
+        job["status"] = "done"
+        job["logs"].append(f"🎉 Hoàn tất trong {elapsed}s!")
+    except Exception as e:
+        job["status"] = "error"
+        job["error"] = str(e)
+        job["logs"].append(f"❌ Lỗi: {e}")
+    finally:
+        free_memory()
+        job["logs"].append("🧹 Đã xả sạch RAM & VRAM!")
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index():
     return (UI_DIR / "index.html").read_text(encoding="utf-8")
@@ -506,12 +841,60 @@ async def index():
 @app.get("/api/health")
 async def health():
     ckpt = find_game_checkpoint()
+    bank = find_warble_bank()
     return {
         "status": "ok",
         "game_ready": ckpt is not None and GAME_DIR.exists(),
         "game_model": ckpt.name if ckpt else None,
+        "diffsinger_ready": bank is not None and shutil.which("warble") is not None,
+        "diffsinger_bank": bank.name if bank else None,
         "languages": get_supported_game_languages(ckpt),
     }
+
+
+@app.post("/api/sing")
+async def start_sing(
+    source_id: str = Form(...),
+    source_title: str = Form(""),
+    lyrics: str = Form(...),
+    transpose: str = Form("auto"),
+    min_note_ms: int = Form(70),
+    steps: int = Form(20),
+    auto_mix: str = Form("1"),
+    fx_preset: str = Form("warm"),
+    vocal_db: float = Form(2.0),
+    beat_db: float = Form(-1.5),
+):
+    if not lyrics.strip():
+        raise HTTPException(status_code=400, detail="Vui lòng nhập lời tiếng Việt.")
+    src_folder = OUT_DIR / Path(source_id.strip()).name
+    if not (src_folder / "melody.mid").is_file():
+        raise HTTPException(status_code=400, detail="Không tìm thấy gói MIDI đã chọn. Hãy chạy Bước 1 trước.")
+
+    job_id = f"sing_{uuid.uuid4().hex[:8]}"
+    JOBS[job_id] = {
+        "id": job_id,
+        "status": "running",
+        "stage": "Đang chuẩn bị DiffSinger tiếng Việt...",
+        "progress": 5,
+        "logs": [],
+        "result": None,
+        "error": "",
+    }
+    params = {
+        "source_id": Path(source_id.strip()).name,
+        "source_title": source_title.strip() or source_id.strip(),
+        "lyrics": lyrics,
+        "transpose": transpose,
+        "min_note_ms": min_note_ms,
+        "steps": steps,
+        "auto_mix": auto_mix in ("1", "true", "yes"),
+        "fx_preset": fx_preset,
+        "vocal_db": vocal_db,
+        "beat_db": beat_db,
+    }
+    asyncio.create_task(run_sing_job(job_id, params))
+    return {"job_id": job_id}
 
 
 @app.post("/api/free")
