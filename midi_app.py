@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import time
 import uuid
+import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -17,7 +18,7 @@ import mido
 import numpy as np
 import soundfile as sf
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 WORK_DIR = Path("/content/vocal_midi_studio")
@@ -672,3 +673,48 @@ async def delete_item(item_id: str):
             kept.append(it)
     save_history(kept)
     return {"ok": True}
+
+
+@app.get("/api/download/{item_id}/{filename}")
+async def download_file(item_id: str, filename: str):
+    safe_id = Path(item_id).name
+    safe_name = Path(filename).name
+    target = (OUT_DIR / safe_id / safe_name).resolve()
+    if not str(target).startswith(str(OUT_DIR.resolve())) or not target.is_file():
+        raise HTTPException(status_code=404, detail="Không tìm thấy file để tải.")
+    return FileResponse(
+        path=str(target),
+        media_type="application/octet-stream",
+        filename=safe_name,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/api/download-zip/{item_id}")
+async def download_zip(item_id: str):
+    safe_id = Path(item_id).name
+    folder = (OUT_DIR / safe_id).resolve()
+    if not str(folder).startswith(str(OUT_DIR.resolve())) or not folder.is_dir():
+        raise HTTPException(status_code=404, detail="Không tìm thấy gói dữ liệu.")
+    zip_path = folder / f"{safe_id}_pack.zip"
+    pack_files = [
+        "melody.mid",
+        "melody_vi_lyrics.mid",
+        "melody_vi.ust",
+        "melody_notes.csv",
+        "midi_preview.mp3",
+        "beat.mp3",
+        "vocals.mp3",
+    ]
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for fn in pack_files:
+            fp = folder / fn
+            if fp.is_file():
+                zf.write(fp, arcname=fn)
+    return FileResponse(
+        path=str(zip_path),
+        media_type="application/zip",
+        filename=f"{safe_id}_midi_beat_pack.zip",
+        headers={"Cache-Control": "no-store"},
+    )
+
