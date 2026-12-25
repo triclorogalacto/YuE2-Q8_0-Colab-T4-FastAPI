@@ -170,7 +170,7 @@ Ký ức này vẫn mãi trong lành</textarea>
           <div>
             <label for="dur">Thời lượng</label>
             <select id="dur">
-              <option value="-1" selected>Theo nhạc gốc (Auto)</option>
+              <option value="-1" selected>Tự động (theo gốc / ước tính lời)</option>
               <option value="60">60s</option>
               <option value="90">90s</option>
               <option value="120">120s (2 phút)</option>
@@ -345,8 +345,9 @@ $("srcFile").onchange = async () => {
     srcPath = d.path;
     $("taskType").value = "cover";
     $("srcBadge").style.display = "inline-block";
-    $("srcBadge").textContent = "🎵 " + d.original;
-    toast("Đã tải nhạc gốc — tự chuyển sang Cover!");
+    const durTxt = d.duration ? ` (${Math.round(d.duration)}s)` : "";
+    $("srcBadge").textContent = "🎵 " + d.original + durTxt;
+    toast("Đã tải nhạc gốc" + durTxt + " — tự chuyển sang Cover!");
   } catch (e) { toast("❌ " + e.message); }
 };
 $("btnClearSrc").onclick = () => {

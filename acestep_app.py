@@ -2,7 +2,9 @@ import asyncio
 import json
 import os
 import random
+import re
 import shutil
+import subprocess
 import time
 import uuid
 from pathlib import Path
@@ -42,6 +44,58 @@ def save_history(items: List[Dict[str, Any]]) -> None:
     HISTORY_FILE.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def normalize_lyrics(raw: str) -> str:
+    text = (raw or "").replace("\r\n", "\n").replace("\r", "\n")
+    lines = [line.rstrip() for line in text.split("\n")]
+    normalized = "\n".join(lines).strip()
+    return re.sub(r"\n{3,}", "\n\n", normalized)
+
+
+def probe_audio_duration(path: Path) -> Optional[float]:
+    try:
+        out = subprocess.check_output(
+            [
+                "ffprobe",
+                "-v", "error",
+                "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+                str(path),
+            ],
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        ).decode("utf-8", errors="ignore").strip()
+        dur = float(out)
+        if dur > 0:
+            return round(dur, 1)
+    except Exception:
+        pass
+    return None
+
+
+def estimate_duration_from_lyrics(lyrics: str, bpm: Optional[int] = None) -> float:
+    if not lyrics.strip():
+        return 90.0
+    vocal_lines = 0
+    sections = 0
+    for line in lyrics.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if re.fullmatch(r"\[[^\]]+\]", s):
+            sections += 1
+        else:
+            vocal_lines += 1
+    if vocal_lines == 0:
+        return 90.0
+    sec_per_line = 4.2
+    if bpm and 50 <= bpm <= 180:
+        sec_per_line = max(2.8, min(5.8, 4.2 * (96.0 / float(bpm))))
+    est = 10.0 + vocal_lines * sec_per_line + max(0, sections - 1) * 3.0
+    # Làm tròn lên bội số 5 giây và giữ trong khoảng an toàn [30, 240]
+    est_rounded = float(((int(est) + 4) // 5) * 5)
+    return max(30.0, min(240.0, est_rounded))
+
+
 async def run_ace_job(
     job_id: str,
     task_id: str,
@@ -50,7 +104,12 @@ async def run_ace_job(
     job = JOBS[job_id]
     started = time.time()
     job["task_id"] = task_id
-    job["logs"].append(f"[{time.strftime('%H:%M:%S')}] Đã gửi task {task_id} ({meta['task_type']}, lang={meta['vocal_language']})")
+    dur_note = f"{meta['duration']}s ({meta.get('duration_source', 'user')})" if meta.get("duration", -1) > 0 else "auto"
+    job["logs"].append(
+        f"[{time.strftime('%H:%M:%S')}] Đã gửi task {task_id} "
+        f"({meta['task_type']}, lang={meta['vocal_language']}, dur={dur_note}, "
+        f"steps={meta.get('steps')}, cfg={meta.get('cfg')}, lines={meta.get('lyric_lines')})"
+    )
 
     try:
         async with httpx.AsyncClient(timeout=60.0) as client:
@@ -174,7 +233,8 @@ async def upload_audio(file: UploadFile = File(...)):
     dst = UPLOAD_DIR / safe
     with dst.open("wb") as f:
         shutil.copyfileobj(file.file, f)
-    return {"filename": safe, "path": str(dst), "original": file.filename}
+    duration = probe_audio_duration(dst)
+    return {"filename": safe, "path": str(dst), "original": file.filename, "duration": duration}
 
 
 @app.post("/api/generate")
@@ -194,17 +254,44 @@ async def generate(
     seed: int = Form(-1),
     src_audio_path: str = Form(""),
 ):
-    if not prompt.strip() and not lyrics.strip():
+    clean_prompt = prompt.strip()
+    clean_lyrics = normalize_lyrics(lyrics)
+    if not clean_prompt and not clean_lyrics:
         raise HTTPException(status_code=400, detail="Vui lòng nhập Style prompt hoặc Lời bài hát.")
 
     use_random = seed is None or int(seed) < 0
     active_seed = random.randint(1, 2**31 - 1) if use_random else int(seed)
-    eff_task = task_type if (task_type == "cover" and src_audio_path.strip() and Path(src_audio_path).exists()) else "text2music"
-    eff_duration = float(audio_duration) if (audio_duration is not None and int(audio_duration) > 0) else -1.0
+    src_path_obj = Path(src_audio_path.strip()) if src_audio_path.strip() else None
+    has_src = bool(src_path_obj and src_path_obj.exists())
+    eff_task = task_type if (task_type == "cover" and has_src) else "text2music"
+    bpm_int = int(bpm.strip()) if bpm.strip().isdigit() else None
+
+    # FIX: Khi ACESTEP_INIT_LLM=false và audio_duration=-1, ACE-Step 1.5 gặp lỗi:
+    # batch_prep.py để calculated_duration=None -> metadata_utils.py chèn "- duration: 30 seconds"
+    # vào text prompt, trong khi padding_utils.py cấp canvas 120s -> lệch thời lượng, cắt chữ/cắt câu.
+    if audio_duration is not None and int(audio_duration) > 0:
+        eff_duration = float(audio_duration)
+        duration_source = "user"
+    elif eff_task == "cover" and src_path_obj is not None:
+        probed = probe_audio_duration(src_path_obj)
+        if probed:
+            eff_duration = probed
+            duration_source = "src_audio"
+        else:
+            eff_duration = estimate_duration_from_lyrics(clean_lyrics, bpm_int)
+            duration_source = "est_lyrics"
+    else:
+        eff_duration = estimate_duration_from_lyrics(clean_lyrics, bpm_int)
+        duration_source = "est_lyrics"
+
+    vocal_lines_count = sum(
+        1 for ln in clean_lyrics.splitlines()
+        if ln.strip() and not re.fullmatch(r"\[[^\]]+\]", ln.strip())
+    )
 
     body: Dict[str, Any] = {
-        "prompt": prompt.strip(),
-        "lyrics": lyrics.strip(),
+        "prompt": clean_prompt,
+        "lyrics": clean_lyrics,
         "model": os.environ.get("ACESTEP_CONFIG_PATH", "acestep-v15-sft"),
         "vocal_language": vocal_language.strip() or "vi",
         "task_type": eff_task,
@@ -218,21 +305,20 @@ async def generate(
         "batch_size": max(1, min(4, int(batch_size))),
         "use_random_seed": use_random,
         "seed": active_seed,
-        "audio_cover_strength": float(audio_cover_strength),
-        "cover_noise_strength": float(cover_noise_strength),
+        "audio_cover_strength": float(audio_cover_strength) if eff_task == "cover" else 1.0,
+        "cover_noise_strength": float(cover_noise_strength) if eff_task == "cover" else 0.0,
     }
-    if bpm.strip().isdigit():
-        body["bpm"] = int(bpm.strip())
+    if bpm_int is not None:
+        body["bpm"] = bpm_int
     try:
         async with httpx.AsyncClient(timeout=120.0) as client:
-            if eff_task == "cover":
-                src_path = Path(src_audio_path.strip())
+            if eff_task == "cover" and src_path_obj is not None:
                 form_data = {k: (str(v).lower() if isinstance(v, bool) else str(v)) for k, v in body.items()}
-                with src_path.open("rb") as f:
+                with src_path_obj.open("rb") as f:
                     resp = await client.post(
                         f"{ACE_URL}/release_task",
                         data=form_data,
-                        files={"src_audio": (src_path.name, f, "application/octet-stream")},
+                        files={"src_audio": (src_path_obj.name, f, "application/octet-stream")},
                     )
             else:
                 resp = await client.post(f"{ACE_URL}/release_task", json=body)
@@ -247,13 +333,18 @@ async def generate(
 
     job_id = uuid.uuid4().hex[:10]
     meta = {
-        "prompt": prompt.strip(),
-        "lyrics": lyrics.strip(),
+        "prompt": clean_prompt,
+        "lyrics": clean_lyrics,
         "task_type": eff_task,
         "vocal_language": vocal_language,
         "audio_cover_strength": audio_cover_strength,
         "audio_format": audio_format,
         "seed": active_seed,
+        "duration": eff_duration,
+        "duration_source": duration_source,
+        "steps": int(inference_steps),
+        "cfg": float(guidance_scale),
+        "lyric_lines": vocal_lines_count,
     }
     JOBS[job_id] = {
         "id": job_id,
@@ -266,7 +357,14 @@ async def generate(
         "error": "",
     }
     asyncio.create_task(run_ace_job(job_id, task_id, meta))
-    return {"job_id": job_id, "task_id": task_id, "seed": active_seed, "task_type": eff_task}
+    return {
+        "job_id": job_id,
+        "task_id": task_id,
+        "seed": active_seed,
+        "task_type": eff_task,
+        "duration": eff_duration,
+        "duration_source": duration_source,
+    }
 
 
 @app.get("/api/job/{job_id}")
