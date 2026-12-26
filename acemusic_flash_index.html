@@ -276,6 +276,23 @@
           </div>
           <div class="grid2">
             <div>
+              <label for="segSampling">Độ bám lời & nhịp</label>
+              <select id="segSampling">
+                <option value="strict" selected>Chặt chẽ · Ít bịa lời (Khuyên dùng)</option>
+                <option value="balanced">Cân bằng · Tự nhiên</option>
+                <option value="creative">Tự do · Mặc định gốc</option>
+              </select>
+            </div>
+            <div>
+              <label for="segChords">Hợp âm trong ABC</label>
+              <select id="segChords">
+                <option value="false" selected>Giữ hợp âm + Xóa V:Ins (Khớp nhịp)</option>
+                <option value="true">Bỏ cả hợp âm (Phối tự do)</option>
+              </select>
+            </div>
+          </div>
+          <div class="grid2">
+            <div>
               <label for="segDit">Chất lượng DiT</label>
               <select id="segDit">
                 <option value="32:ab3" selected>32 bước · AB3 (Cao)</option>
@@ -292,22 +309,13 @@
               </select>
             </div>
           </div>
-          <div class="grid2">
-            <div>
-              <label for="segChords">Hợp âm trong ABC</label>
-              <select id="segChords">
-                <option value="true" selected>Bỏ hợp âm (Tuân style tốt nhất)</option>
-                <option value="false">Giữ hợp âm gốc</option>
-              </select>
-            </div>
-            <div>
-              <label for="segOctave">Đổi quãng giọng</label>
-              <select id="segOctave">
-                <option value="0" selected>Giữ nguyên quãng gốc</option>
-                <option value="1">+1 Quãng tám (Giọng Nữ)</option>
-                <option value="-1">-1 Quãng tám (Giọng Nam)</option>
-              </select>
-            </div>
+          <div>
+            <label for="segOctave">Đổi quãng giọng</label>
+            <select id="segOctave">
+              <option value="0" selected>Giữ nguyên quãng gốc</option>
+              <option value="1">+1 Quãng tám (Giọng Nữ)</option>
+              <option value="-1">-1 Quãng tám (Giọng Nam)</option>
+            </select>
           </div>
         </div>
 
@@ -441,14 +449,24 @@
             </select>
           </div>
         </div>
-        <div>
-          <label for="coverSeed">Hạt giống (Seed)</label>
-          <select id="coverSeed">
-            <option value="random" selected>Ngẫu nhiên</option>
-            <option value="42">42</option>
-            <option value="100">100</option>
-            <option value="777">777</option>
-          </select>
+        <div class="grid2">
+          <div>
+            <label for="coverSampling">Độ bám lời & nhịp</label>
+            <select id="coverSampling">
+              <option value="strict" selected>Chặt chẽ · Ít bịa lời</option>
+              <option value="balanced">Cân bằng</option>
+              <option value="creative">Tự do · Mặc định gốc</option>
+            </select>
+          </div>
+          <div>
+            <label for="coverSeed">Hạt giống (Seed)</label>
+            <select id="coverSeed">
+              <option value="random" selected>Ngẫu nhiên</option>
+              <option value="42">42</option>
+              <option value="100">100</option>
+              <option value="777">777</option>
+            </select>
+          </div>
         </div>
         <button class="btn btn-primary" id="btnCover" onclick="startCover()">🎵 Cover cả bài (48kHz Studio)</button>
       </div>
@@ -533,10 +551,11 @@
         </div>
         <div class="grid2">
           <div>
-            <label for="t2mLm">Độ chính xác LM</label>
-            <select id="t2mLm">
-              <option value="transformers_bf16" selected>BF16 Chuẩn gốc</option>
-              <option value="transformers_fp16">FP16</option>
+            <label for="t2mSampling">Độ bám lời & nhịp</label>
+            <select id="t2mSampling">
+              <option value="strict" selected>Chặt chẽ · Ít bịa lời</option>
+              <option value="balanced">Cân bằng</option>
+              <option value="creative">Tự do · Mặc định gốc</option>
             </select>
           </div>
           <div>
@@ -547,6 +566,13 @@
               <option value="100">100</option>
             </select>
           </div>
+        </div>
+        <div>
+          <label for="t2mLm">Độ chính xác LM</label>
+          <select id="t2mLm">
+            <option value="transformers_bf16" selected>BF16 Chuẩn gốc</option>
+            <option value="transformers_fp16">FP16</option>
+          </select>
         </div>
         <button class="btn btn-primary" id="btnT2m" onclick="startT2m()">✨ Tạo bài hát tiếng Việt (48kHz Studio)</button>
       </div>
@@ -727,6 +753,26 @@
     } catch (e) {}
   }
 
+  function formatSegDensity(text, dur) {
+    const clean = String(text || '').replace(/\[[^\]]*\]/g, ' ').trim();
+    const words = clean ? clean.split(/\s+/).filter(Boolean).length : 0;
+    const d = Math.max(1, Number(dur) || 1);
+    if (!words) return { text: `Gợi ý ~${Math.round(d * 1.4)}–${Math.round(d * 2.4)} từ cho ${d}s`, color: '#93a0bc' };
+    const wps = words / d;
+    if (wps < 0.85) return { text: `${words} từ (${wps.toFixed(1)}/s) · ⚠️ Hơi ít lời (dễ bịa thêm)`, color: '#f59e0b' };
+    if (wps > 3.5) return { text: `${words} từ (${wps.toFixed(1)}/s) · ⚠️ Hơi nhiều chữ (dễ hát gấp)`, color: '#f59e0b' };
+    return { text: `${words} từ (${wps.toFixed(1)}/s) · ✅ Vừa khớp ${d}s`, color: '#34d399' };
+  }
+
+  function updateSegDensity(segIdx, dur) {
+    const ta = document.getElementById('segLyric_' + segIdx);
+    const el = document.getElementById('segDensity_' + segIdx);
+    if (!ta || !el) return;
+    const info = formatSegDensity(ta.value, dur);
+    el.textContent = info.text;
+    el.style.color = info.color;
+  }
+
   function renderSegProject(proj) {
     currentProject = proj;
     const ws = document.getElementById('segWorkspace');
@@ -736,19 +782,27 @@
     document.getElementById('segProjCount').textContent = `${doneN}/${(proj.segments || []).length} đoạn xong`;
     document.getElementById('segBeatAudio').src = proj.beat_mp3 || '';
 
-    // Bảo toàn lời người dùng đang gõ dở trên DOM nếu cùng project
+    // Bảo toàn lời và loại đoạn người dùng đang chọn trên DOM nếu cùng project
     const draftLyrics = {};
     document.querySelectorAll('textarea[data-seg-idx]').forEach(el => {
       if (el.value.trim()) draftLyrics[el.dataset.segIdx] = el.value;
     });
+    const draftTags = {};
+    document.querySelectorAll('select[data-seg-tag]').forEach(el => {
+      draftTags[el.dataset.segTag] = el.value;
+    });
 
     const wrap = document.getElementById('segCards');
+    const tagChoices = ['[Verse]', '[Pre-Chorus]', '[Chorus]', '[Bridge]', '[Outro]'];
     wrap.innerHTML = (proj.segments || []).map(s => {
       const origTxt = (s.orig_lines && s.orig_lines.length)
         ? s.orig_lines.join('\n')
         : '(Bấm ▶️ nghe thử đoạn gốc bên trên để đối chiếu câu hát)';
       const savedLyric = draftLyrics[String(s.idx)] || s.vi_lyrics || '';
+      const savedTag = draftTags[String(s.idx)] || s.section_tag || '[Verse]';
+      const dens = formatSegDensity(savedLyric, s.duration);
       const isDone = s.status === 'done' && s.gen_mp3;
+      const tagOpts = tagChoices.map(t => `<option value="${t}" ${savedTag === t ? 'selected' : ''}>${t}</option>`).join('');
       return `
         <div class="seg-card ${isDone ? 'done' : ''}" id="segCard_${s.idx}">
           <div class="hist-head">
@@ -764,20 +818,26 @@
           </div>
           <div class="orig-lyrics-box">${escapeHtml(origTxt)}</div>
           <div>
-            <label for="segLyric_${s.idx}">✍️ Dán lời tiếng Việt tương ứng với Đoạn ${s.idx}:</label>
-            <textarea id="segLyric_${s.idx}" data-seg-idx="${s.idx}" style="min-height:92px;" placeholder="Dán đúng các câu lời Việt của Đoạn ${s.idx} vào đây...">${escapeHtml(savedLyric)}</textarea>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;">
+              <label for="segLyric_${s.idx}" style="margin:0;">✍️ Lời tiếng Việt Đoạn ${s.idx}:</label>
+              <span id="segDensity_${s.idx}" style="font-size:11px;font-weight:600;color:${dens.color};">${escapeHtml(dens.text)}</span>
+            </div>
+            <textarea id="segLyric_${s.idx}" data-seg-idx="${s.idx}" oninput="updateSegDensity(${s.idx}, ${Number(s.duration) || 30})" style="min-height:92px;" placeholder="Dán đúng các câu lời Việt của Đoạn ${s.idx} vào đây...">${escapeHtml(savedLyric)}</textarea>
           </div>
-          <div class="row">
-            <select id="segSeed_${s.idx}" style="width:auto;min-width:118px;padding:8px 26px 8px 9px;font-size:12px;">
+          <div class="grid2">
+            <select id="segTag_${s.idx}" data-seg-tag="${s.idx}" style="padding:8px 26px 8px 9px;font-size:12px;">
+              ${tagOpts}
+            </select>
+            <select id="segSeed_${s.idx}" style="padding:8px 26px 8px 9px;font-size:12px;">
               <option value="random" selected>Seed ngẫu nhiên</option>
               <option value="42">Seed 42</option>
               <option value="100">Seed 100</option>
               <option value="777">Seed 777</option>
             </select>
-            <button class="btn btn-primary" style="flex:1;padding:9px 12px;" data-seg-btn="${s.idx}" onclick="generateOneSeg(${s.idx})">
-              ${isDone ? `🔄 Hát lại Đoạn ${s.idx}` : `🎤 Tạo Đoạn ${s.idx} (~1.5p)`}
-            </button>
           </div>
+          <button class="btn btn-primary" style="width:100%;padding:9px 12px;" data-seg-btn="${s.idx}" onclick="generateOneSeg(${s.idx})">
+            ${isDone ? `🔄 Hát lại Đoạn ${s.idx}` : `🎤 Tạo Đoạn ${s.idx} (~1–1.5p)`}
+          </button>
           ${isDone ? `
             <div style="background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.3);border-radius:10px;padding:8px;">
               <label style="color:#34d399;">✅ Nghe bản tiếng Việt Đoạn ${s.idx} (${s.gen_duration || s.duration}s):</label>
@@ -898,6 +958,8 @@
     fd.append('hissyfilter', document.getElementById('segHissy').value);
     fd.append('score_octaves', document.getElementById('segOctave').value);
     fd.append('seed_choice', document.getElementById('segSeed_' + segIdx)?.value || 'random');
+    fd.append('sampling_preset', document.getElementById('segSampling')?.value || 'strict');
+    fd.append('section_tag', document.getElementById('segTag_' + segIdx)?.value || '[Verse]');
 
     try {
       const r = await fetch('/api/segments/generate_one', { method: 'POST', body: fd });
@@ -1018,6 +1080,7 @@
     fd.append('hissyfilter', document.getElementById('coverHissy').value);
     fd.append('score_octaves', document.getElementById('coverOctave').value);
     fd.append('seed_choice', document.getElementById('coverSeed').value);
+    fd.append('sampling_preset', document.getElementById('coverSampling')?.value || 'strict');
     try {
       const r = await fetch('/api/generate', { method: 'POST', body: fd });
       const d = await r.json();
@@ -1043,6 +1106,7 @@
     fd.append('sampler', tSampler || 'ab3');
     fd.append('hissyfilter', document.getElementById('t2mHissy').value);
     fd.append('seed_choice', document.getElementById('t2mSeed').value);
+    fd.append('sampling_preset', document.getElementById('t2mSampling')?.value || 'strict');
     try {
       const r = await fetch('/api/generate', { method: 'POST', body: fd });
       const d = await r.json();

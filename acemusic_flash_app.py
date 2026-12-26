@@ -72,6 +72,37 @@ STYLE_PRESETS: Dict[str, str] = {
 }
 
 
+SAMPLING_PRESETS: Dict[str, Dict[str, Any]] = {
+    "strict": {
+        "label": "Chặt chẽ · Bám lời & nhịp",
+        "plan_temp": 0.35,
+        "music_temp": 0.65,
+        "music_top_k": 30,
+        "music_top_p": 0.85,
+        "music_penalty": 1.05,
+        "music_window": 32,
+    },
+    "balanced": {
+        "label": "Cân bằng · Tự nhiên",
+        "plan_temp": 0.50,
+        "music_temp": 0.78,
+        "music_top_k": 50,
+        "music_top_p": 0.90,
+        "music_penalty": 1.08,
+        "music_window": 40,
+    },
+    "creative": {
+        "label": "Tự do · Mặc định gốc Flash",
+        "plan_temp": 1.0,
+        "music_temp": 1.0,
+        "music_top_k": 100,
+        "music_top_p": 0.95,
+        "music_penalty": 1.20,
+        "music_window": 50,
+    },
+}
+
+
 FLASH_RUNNER_CODE = r'''"""Custom ACE Music V1 Flash runner exposing all studio quality & cover controls."""
 import argparse
 import json
@@ -110,6 +141,12 @@ def main():
     parser.add_argument("--score-octaves", type=int, default=0)
     parser.add_argument("--lock-caption", action="store_true")
     parser.add_argument("--lm-dtype", default="bfloat16", choices=("bfloat16", "float16"))
+    parser.add_argument("--plan-temp", type=float, default=0.35)
+    parser.add_argument("--music-temp", type=float, default=0.65)
+    parser.add_argument("--music-top-k", type=int, default=30)
+    parser.add_argument("--music-top-p", type=float, default=0.85)
+    parser.add_argument("--music-penalty", type=float, default=1.05)
+    parser.add_argument("--music-window", type=int, default=32)
     args = parser.parse_args()
 
     configure("cli")
@@ -138,6 +175,22 @@ def main():
         hissyfilter=args.hissyfilter if args.hissyfilter > 0 else 0.0,
         score_semitones=args.score_semitones,
         score_octaves=args.score_octaves,
+        sampling={
+            "plan": {
+                "temperature": args.plan_temp,
+                "top_k": 20,
+                "top_p": 0.85,
+                "penalty": 1.0,
+                "window": 0,
+            },
+            "music": {
+                "temperature": args.music_temp,
+                "top_k": args.music_top_k,
+                "top_p": args.music_top_p,
+                "penalty": args.music_penalty,
+                "window": args.music_window,
+            },
+        },
     )
     if args.lock_caption:
         opt_dict["plan_caption"] = args.caption
@@ -145,8 +198,9 @@ def main():
 
     options = validate_options(opt_dict)
     session = Session(root, options)
+    ms = options["sampling"]["music"]
     log.info(
-        "session {} | lang={} | sampler={} steps={} | hissyfilter={} | lm={} ({})",
+        "session {} | lang={} | sampler={} steps={} | hissyfilter={} | lm={} ({}) | music(T={} k={} p={} pen={}/w{})",
         session.id,
         options.get("language"),
         options.get("sampler"),
@@ -154,6 +208,11 @@ def main():
         options.get("hissyfilter", 0.0),
         args.lm_backend,
         args.lm_dtype,
+        ms["temperature"],
+        ms["top_k"],
+        ms["top_p"],
+        ms["penalty"],
+        ms["window"],
     )
 
     cmds = worker_commands(args)
@@ -526,14 +585,37 @@ def format_caption(preset_key: str, custom_prompt: str, is_vietnamese: bool = Tr
     return cap[:950]
 
 
-def normalize_lyrics_text(raw_lyrics: str, add_intro_tag: bool = False) -> str:
-    lines = [ln.rstrip() for ln in (raw_lyrics or "").splitlines()]
-    cleaned = "\n".join(lines).strip()
+def normalize_lyrics_text(
+    raw_lyrics: str,
+    add_intro_tag: bool = False,
+    default_section_tag: str = "",
+) -> str:
+    lines = [ln.strip() for ln in (raw_lyrics or "").splitlines()]
+    # Gọn các dòng trống thừa liên tiếp để LM đọc mạch câu rõ ràng hơn
+    compact: List[str] = []
+    for ln in lines:
+        if not ln:
+            if compact and compact[-1] != "":
+                compact.append("")
+        else:
+            compact.append(ln)
+    cleaned = "\n".join(compact).strip()
+    if default_section_tag and cleaned and not re.match(r"^\[[^\]]+\]", cleaned):
+        tag = default_section_tag.strip()
+        if not tag.startswith("["):
+            tag = f"[{tag}]"
+        cleaned = f"{tag}\n{cleaned}"
     if add_intro_tag and cleaned and not re.match(r"^\[(?:intro|instrumental)\b", cleaned, re.I):
         cleaned = "[Intro]\n\n" + cleaned
     if len(cleaned) > 3300:
         cleaned = cleaned[:3300].rsplit("\n", 1)[0]
     return cleaned
+
+
+def count_lyric_words(lyrics: str) -> int:
+    """Đếm số âm tiết/từ hát thực tế (bỏ các thẻ [Verse], [Chorus]...)."""
+    body = re.sub(r"\[[^\]]*\]", " ", lyrics or "")
+    return len(re.findall(r"[^\W\d_]+", body, flags=re.UNICODE))
 
 
 def convert_wav_to_mp3(wav_path: Path, mp3_path: Path) -> None:
@@ -708,6 +790,7 @@ async def invoke_acemusic_generate(
     hissy_strength: float,
     score_octaves: int,
     lock_caption: bool,
+    sampling_preset: str = "strict",
     job: Dict[str, Any],
 ) -> Tuple[Path, Dict[str, Any]]:
     if not ACEMUSIC_PYTHON.is_file():
@@ -720,6 +803,8 @@ async def invoke_acemusic_generate(
     if hissy_strength > 0:
         if await asyncio.to_thread(ensure_hissyfilter_installed, job["logs"]):
             eff_hissy = hissy_strength
+
+    sp = SAMPLING_PRESETS.get(sampling_preset, SAMPLING_PRESETS["strict"])
 
     def build_cmd(backend_choice: str) -> List[str]:
         runs_dir = job_dir / "flash_runs"
@@ -746,6 +831,18 @@ async def invoke_acemusic_generate(
             str(eff_hissy),
             "--score-octaves",
             str(score_octaves),
+            "--plan-temp",
+            str(sp["plan_temp"]),
+            "--music-temp",
+            str(sp["music_temp"]),
+            "--music-top-k",
+            str(sp["music_top_k"]),
+            "--music-top-p",
+            str(sp["music_top_p"]),
+            "--music-penalty",
+            str(sp["music_penalty"]),
+            "--music-window",
+            str(sp["music_window"]),
             "--out",
             str(runs_dir),
         ]
@@ -774,6 +871,10 @@ async def invoke_acemusic_generate(
             cmd.append("--abc")
         return cmd
 
+    job["logs"].append(
+        f"🎯 Chế độ bám lời/nhịp: {sp['label']} "
+        f"(T={sp['music_temp']}, top_k={sp['music_top_k']}, top_p={sp['music_top_p']}, pen={sp['music_penalty']})"
+    )
     if duration is not None and duration >= 2.0:
         max_toks = int(round((min(600.0, float(duration)) + 2.0) * 25))
         job["logs"].append(f"🔒 Khóa cứng thời lượng: {duration:.1f}s (trần tối đa ~{max_toks} token, không thể chạy tràn)")
@@ -959,6 +1060,7 @@ async def run_music_job(job_id: str, params: Dict[str, Any]) -> None:
             hissy_strength=float(params.get("hissyfilter", 1.0)),
             score_octaves=int(params.get("score_octaves", 0)),
             lock_caption=True,
+            sampling_preset=str(params.get("sampling_preset", "strict")),
             job=job,
         )
 
@@ -1125,6 +1227,7 @@ async def api_generate(
     score_octaves: int = Form(0),
     seed_choice: str = Form("random"),
     use_abc: str = Form("true"),
+    sampling_preset: str = Form("strict"),
 ) -> JSONResponse:
     if mode == "cover" and not src_path and not reuse_abc_id and not custom_abc.strip():
         raise HTTPException(status_code=400, detail="Vui lòng tải lên bài hát gốc hoặc chọn bản nhạc ABC đã lưu!")
@@ -1160,6 +1263,7 @@ async def api_generate(
         "score_octaves": max(-1, min(1, int(score_octaves))),
         "seed_choice": seed_choice,
         "use_abc": use_abc.lower() == "true",
+        "sampling_preset": sampling_preset if sampling_preset in SAMPLING_PRESETS else "strict",
     }
     asyncio.create_task(run_music_job(job_id, params))
     return JSONResponse({"ok": True, "job_id": job_id})
@@ -1601,8 +1705,8 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
             seg_raw_abc.write_text(abc_raw, encoding="utf-8")
             seg["has_abc"] = True
 
-        # Xóa bè nhạc cụ V:Ins (bắt buộc để AI tuân style!) + tùy chọn giữ/bỏ hợp âm
-        strip_chords = bool(params.get("strip_chords", True))
+        # Xóa bè nhạc cụ V:Ins (bắt buộc để AI tuân style!) + mặc định GIỮ hợp âm gốc để neo nhịp/giọng chắc
+        strip_chords = bool(params.get("strip_chords", False))
         proc_abc, abc_info = process_abc_for_cover(
             abc_raw,
             strip_chords=strip_chords,
@@ -1610,12 +1714,26 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
         )
         score_path = seg_work_dir / "score.abc"
         score_path.write_text(proc_abc, encoding="utf-8")
+        chord_note = "đã bỏ hợp âm" if strip_chords else "giữ hợp âm gốc neo nhịp"
         job["logs"].append(
             f"🎼 Đoạn {seg_idx} [{seg['time_label']} · {seg['duration']}s]: "
-            f"Tone={abc_info['key'] or '?'} · BPM={abc_info['bpm']} · đã xóa bè V:Ins để tuân style"
+            f"Tone={abc_info['key'] or '?'} · BPM={abc_info['bpm']} · xóa bè V:Ins · {chord_note}"
         )
 
-        # 2. Chạy ACE Music V1 Flash cho đúng đoạn ngắn này (~1.5–2 phút!)
+        # Kiểm tra mật độ chữ tiếng Việt so với thời lượng đoạn để cảnh báo sớm nguy cơ bịa lời/nhòe chữ
+        seg_dur = float(seg["duration"])
+        section_tag = str(params.get("section_tag") or "[Verse]").strip() or "[Verse]"
+        norm_lyrics = normalize_lyrics_text(lyrics, add_intro_tag=False, default_section_tag=section_tag)
+        w_cnt = count_lyric_words(norm_lyrics)
+        wps = w_cnt / max(1.0, seg_dur)
+        density_msg = f"📝 Lời Đoạn {seg_idx} ({section_tag}): {w_cnt} từ / {seg_dur:.1f}s ({wps:.2f} từ/giây)"
+        if wps < 0.85:
+            density_msg += " ⚠️ Hơi ít lời so với đoạn — AI có thể tự bịa thêm câu cuối đoạn!"
+        elif wps > 3.5:
+            density_msg += " ⚠️ Hơi dày chữ so với đoạn — AI có thể hát gấp hoặc nuốt chữ!"
+        job["logs"].append(density_msg)
+
+        # 2. Chạy ACE Music V1 Flash cho đúng đoạn ngắn này (~1–1.5 phút!)
         job["stage"] = f"2/3 ACE Music V1 Flash đang hát Đoạn {seg_idx} ({seg['duration']}s)..."
         job["progress"] = 42
         caption = format_caption(params["style_preset"], params.get("custom_prompt", ""), is_vietnamese=True)
@@ -1625,8 +1743,8 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
         wav_src, _ = await invoke_acemusic_generate(
             job_dir=seg_work_dir,
             caption=caption,
-            lyrics=normalize_lyrics_text(lyrics, add_intro_tag=False),
-            duration=float(seg["duration"]),
+            lyrics=norm_lyrics,
+            duration=seg_dur,
             seed=seed_val,
             score_path=score_path,
             use_abc=False,
@@ -1636,6 +1754,7 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
             hissy_strength=float(params.get("hissyfilter", 1.0)),
             score_octaves=int(params.get("score_octaves", 0)),
             lock_caption=True,
+            sampling_preset=str(params.get("sampling_preset", "strict")),
             job=job,
         )
 
@@ -1653,6 +1772,7 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
         for s in proj["segments"]:
             if s["idx"] == seg_idx:
                 s["vi_lyrics"] = lyrics
+                s["section_tag"] = section_tag
                 s["status"] = "done"
                 s["has_abc"] = True
                 s["gen_mp3"] = f"/files/seg_projects/{pid}/seg_{seg_idx:02d}_gen.mp3"
@@ -1886,13 +2006,15 @@ async def api_segments_generate_one(
     lyrics: str = Form(...),
     style_preset: str = Form("vi_ballad_male"),
     custom_prompt: str = Form(""),
-    strip_chords: str = Form("true"),
+    strip_chords: str = Form("false"),
     lm_mode: str = Form("transformers_bf16"),
     dit_steps: int = Form(32),
     sampler: str = Form("ab3"),
     hissyfilter: float = Form(1.0),
     score_octaves: int = Form(0),
     seed_choice: str = Form("random"),
+    sampling_preset: str = Form("strict"),
+    section_tag: str = Form("[Verse]"),
 ) -> JSONResponse:
     if not lyrics.strip():
         raise HTTPException(status_code=400, detail=f"Hãy nhập lời tiếng Việt cho Đoạn {seg_idx}!")
@@ -1919,6 +2041,8 @@ async def api_segments_generate_one(
         "hissyfilter": max(0.0, min(1.0, float(hissyfilter))),
         "score_octaves": max(-1, min(1, int(score_octaves))),
         "seed_choice": seed_choice,
+        "sampling_preset": sampling_preset if sampling_preset in SAMPLING_PRESETS else "strict",
+        "section_tag": section_tag.strip() or "[Verse]",
     }
     asyncio.create_task(run_generate_segment_job(job_id, params))
     return JSONResponse({"ok": True, "job_id": job_id})
