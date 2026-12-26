@@ -1,0 +1,703 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<title>ACE Music V1 Flash · Studio Việt</title>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --surface: #131824;
+    --surface-2: #1b2233;
+    --border: #263046;
+    --text: #eef2ff;
+    --muted: #93a0bc;
+    --accent: #6366f1;
+    --accent-2: #22d3ee;
+    --ok: #10b981;
+    --warn: #f59e0b;
+    --err: #ef4444;
+    --r: 14px;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0;
+    width: 100%; height: 100dvh; overflow: hidden;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+    font-size: 14px;
+  }
+  .app {
+    display: flex; flex-direction: column;
+    width: 100%; height: 100dvh; max-width: 560px; margin: 0 auto;
+    background: var(--bg);
+  }
+  header {
+    flex: 0 0 auto;
+    padding: calc(10px + env(safe-area-inset-top)) 14px 10px;
+    background: rgba(19, 24, 36, 0.96);
+    border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .brand { display: flex; flex-direction: column; min-width: 0; }
+  .brand h1 {
+    margin: 0; font-size: 15px; font-weight: 700; letter-spacing: -0.2px;
+    background: linear-gradient(90deg, #a5b4fc, #67e8f9);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+  }
+  .brand .sub { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pill {
+    font-size: 11px; font-weight: 600; padding: 4px 9px; border-radius: 999px;
+    background: var(--surface-2); border: 1px solid var(--border); color: var(--muted);
+    white-space: nowrap; flex-shrink: 0;
+  }
+  .pill.ok { color: #34d399; border-color: rgba(16,185,129,0.4); background: rgba(16,185,129,0.12); }
+  .pill.err { color: #f87171; border-color: rgba(239,68,68,0.4); background: rgba(239,68,68,0.12); }
+
+  main {
+    flex: 1 1 auto; overflow-y: auto; -webkit-overflow-scrolling: touch;
+    padding: 12px 12px 18px;
+  }
+  .tab { display: none; flex-direction: column; gap: 11px; }
+  .tab.active { display: flex; }
+
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--r); padding: 12px; display: flex; flex-direction: column; gap: 9px;
+  }
+  .card-title {
+    font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.4px;
+    color: #a5b4fc; display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  }
+  label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; font-weight: 500; }
+  input[type="text"], textarea, select {
+    width: 100%; background: var(--surface-2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 10px;
+    padding: 10px 11px; font-size: 14px; font-family: inherit; outline: none;
+  }
+  select {
+    appearance: none; -webkit-appearance: none;
+    background-image: linear-gradient(45deg, transparent 50%, #93a0bc 50%), linear-gradient(135deg, #93a0bc 50%, transparent 50%);
+    background-position: calc(100% - 16px) 50%, calc(100% - 11px) 50%;
+    background-size: 5px 5px, 5px 5px; background-repeat: no-repeat;
+    padding-right: 30px;
+  }
+  textarea { resize: vertical; min-height: 130px; line-height: 1.45; }
+  input:focus, textarea:focus, select:focus { border-color: var(--accent); }
+
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .hint { font-size: 11px; color: var(--muted); line-height: 1.4; }
+
+  .upload-box {
+    border: 1.5px dashed #3b4b70; border-radius: 12px; padding: 14px 12px;
+    text-align: center; background: rgba(99,102,241,0.05); cursor: pointer;
+    position: relative;
+  }
+  .upload-box input[type="file"] {
+    position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer;
+  }
+  .upload-main { font-weight: 600; font-size: 13.5px; color: #c7d2fe; }
+  .upload-sub { font-size: 11.5px; color: var(--muted); margin-top: 3px; word-break: break-word; }
+
+  .btn {
+    border: none; border-radius: 11px; padding: 12px 14px; font-weight: 700; font-size: 14px;
+    cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    transition: opacity 0.15s, transform 0.08s; text-decoration: none;
+  }
+  .btn:active { transform: scale(0.98); }
+  .btn:disabled { opacity: 0.48; cursor: not-allowed; }
+  .btn-primary {
+    width: 100%; color: #fff;
+    background: linear-gradient(135deg, #6366f1, #06b6d4);
+    box-shadow: 0 6px 20px rgba(99, 102, 241, 0.28);
+  }
+  .btn-soft {
+    background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+    padding: 8px 10px; font-size: 12px; font-weight: 600;
+  }
+  .btn-danger {
+    background: rgba(239,68,68,0.14); color: #fca5a5; border: 1px solid rgba(239,68,68,0.35);
+    padding: 7px 10px; font-size: 12px; font-weight: 600;
+  }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+
+  .progress-wrap { display: none; flex-direction: column; gap: 7px; }
+  .progress-wrap.show { display: flex; }
+  .bar-bg { width: 100%; height: 8px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+  .bar-fg { height: 100%; width: 0%; background: linear-gradient(90deg, #6366f1, #22d3ee); transition: width 0.35s ease; }
+  .log-box {
+    background: #070a10; border: 1px solid var(--border); border-radius: 10px;
+    padding: 9px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px; color: #cbd5e1; max-height: 180px; overflow-y: auto;
+    white-space: pre-wrap; word-break: break-word; line-height: 1.45;
+  }
+
+  .result-card {
+    background: rgba(16,185,129,0.08); border: 1px solid rgba(16,185,129,0.35);
+    border-radius: 12px; padding: 11px; display: none; flex-direction: column; gap: 8px;
+  }
+  .result-card.show { display: flex; }
+  audio { width: 100%; height: 38px; }
+
+  .hist-item {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--r); padding: 11px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .hist-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+  .hist-title { font-weight: 700; font-size: 13.5px; color: var(--text); word-break: break-word; }
+  .hist-meta { font-size: 11px; color: var(--muted); }
+  .badge {
+    font-size: 10.5px; padding: 2px 7px; border-radius: 999px; font-weight: 700;
+    background: rgba(99,102,241,0.18); color: #a5b4fc; border: 1px solid rgba(99,102,241,0.35);
+    white-space: nowrap;
+  }
+  .badge.cover { background: rgba(34,211,238,0.14); color: #67e8f9; border-color: rgba(34,211,238,0.35); }
+
+  nav {
+    flex: 0 0 auto;
+    display: grid; grid-template-columns: repeat(3, 1fr);
+    background: rgba(19, 24, 36, 0.98); border-top: 1px solid var(--border);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  nav button {
+    background: none; border: none; color: var(--muted); padding: 9px 4px;
+    display: flex; flex-direction: column; align-items: center; gap: 2px;
+    font-size: 11px; font-weight: 600; cursor: pointer;
+  }
+  nav button .ic { font-size: 18px; line-height: 1.1; }
+  nav button.active { color: #818cf8; }
+
+  .toast {
+    position: fixed; top: calc(56px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
+    background: #1e293b; color: #fff; border: 1px solid #475569; padding: 8px 14px;
+    border-radius: 999px; font-size: 12px; font-weight: 600; z-index: 99;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.45); display: none; max-width: 90vw; text-align: center;
+  }
+  .toast.show { display: block; }
+  details { background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; }
+  details summary { cursor: pointer; font-size: 12px; font-weight: 600; color: #a5b4fc; }
+  details textarea { margin-top: 8px; min-height: 110px; font-family: ui-monospace, monospace; font-size: 11px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand">
+      <h1>⚡ ACE Music V1 Flash</h1>
+      <div class="sub" id="gpuInfo">Đang kiểm tra GPU & SheetSage2...</div>
+    </div>
+    <div class="pill" id="statusPill">Đang kết nối</div>
+  </header>
+
+  <main>
+    <!-- TAB 1: COVER NHẠC (SHEETSAGE2 + V1 FLASH) -->
+    <section id="tab-cover" class="tab active">
+      <div class="card">
+        <div class="card-title">
+          <span>1. Bài hát gốc (hoặc dùng lại bản nhạc ABC)</span>
+        </div>
+        <div class="upload-box" id="uploadBox">
+          <input type="file" id="coverFile" accept=".mp3,.wav,.m4a,.flac,.ogg,.aac,audio/mpeg,audio/wav,audio/mp4,audio/flac" />
+          <div class="upload-main" id="uploadLabel">📁 Chạm để chọn bài hát gốc (MP3/WAV/M4A)</div>
+          <div class="upload-sub" id="uploadSub">SheetSage2 sẽ tự chép giai điệu + hợp âm để V1 Flash cover lời Việt</div>
+        </div>
+        <div>
+          <label for="reuseAbc">Hoặc tái sử dụng bản nhạc ABC đã chép (bỏ qua SheetSage2 · 0s chờ)</label>
+          <select id="reuseAbc">
+            <option value="">-- Tải bài mới ở trên --</option>
+          </select>
+        </div>
+        <div class="grid2">
+          <div>
+            <label for="coverMode">Chép nhạc SheetSage2</label>
+            <select id="coverMode">
+              <option value="false" selected>Giai điệu + Hợp âm (Chuẩn)</option>
+              <option value="true">Chỉ giữ giai điệu (Phối mới)</option>
+            </select>
+          </div>
+          <div>
+            <label for="coverDur">Thời lượng bài hát</label>
+            <select id="coverDur">
+              <option value="auto" selected>Tự động khớp bài gốc</option>
+              <option value="model">AI tự cân theo lời</option>
+              <option value="90">90 giây (Thử nhanh)</option>
+              <option value="150">2 phút 30 giây</option>
+              <option value="210">3 phút 30 giây</option>
+              <option value="270">4 phút 30 giây</option>
+              <option value="320">5 phút 20 giây</option>
+            </select>
+          </div>
+        </div>
+        <details>
+          <summary>🎼 Tùy chọn nâng cao: Dán / sửa bản nhạc ABC thủ công</summary>
+          <textarea id="customAbc" placeholder="Để trống để SheetSage2 tự chép từ file nhạc gốc..."></textarea>
+        </details>
+      </div>
+
+      <div class="card">
+        <div class="card-title"><span>2. Lời tiếng Việt & Phong cách hát</span></div>
+        <div>
+          <label for="coverStyle">Phong cách phối khí & giọng hát</label>
+          <select id="coverStyle">
+            <option value="vi_ballad_male" selected>Ballad Việt · Giọng Nam ấm giàu cảm xúc</option>
+            <option value="vi_husky_male">Acoustic Ballad · Giọng Nam trầm khàn</option>
+            <option value="vi_ballad_female">Pop Ballad Việt · Giọng Nữ trong trẻo</option>
+            <option value="vi_bolero_rock">Bolero Power Ballad · Guitar điện & Dây</option>
+            <option value="vi_acoustic_duet">Song ca Nam Nữ · Guitar mộc & Piano</option>
+            <option value="vi_lofi_chill">Indie Chill · Nhẹ nhàng sâu lắng</option>
+            <option value="custom">Tự mô tả hoàn toàn ở ô dưới</option>
+          </select>
+        </div>
+        <div>
+          <label for="coverCustomPrompt">Ghi chú thêm phong cách (nên viết tiếng Anh ngắn, có thể bỏ trống)</label>
+          <input type="text" id="coverCustomPrompt" placeholder="VD: 72 BPM, slow emotional piano strings, soulful baritone" />
+        </div>
+        <div>
+          <label for="coverLyrics">Lời bài hát tiếng Việt (mỗi câu 1 dòng, hỗ trợ [Verse], [Chorus], [Bridge])</label>
+          <textarea id="coverLyrics" placeholder="[Verse 1]&#10;Đã bao mùa đông sau khi chia tay&#10;Hôm nay là ngày thứ mấy&#10;...&#10;[Chorus]&#10;..."></textarea>
+          <div class="hint">Mẹo: Chia thẻ <code>[Verse]</code>, <code>[Chorus]</code>, <code>[Bridge]</code> riêng từng dòng để V1 Flash lên cao trào đúng chỗ.</div>
+        </div>
+        <div class="grid2">
+          <div>
+            <label for="coverLm">Động cơ AI (T4 15GB)</label>
+            <select id="coverLm">
+              <option value="nanovllm_8" selected>NanoVLLM 8-bit (Nhanh · Chuẩn)</option>
+              <option value="nanovllm_4">NanoVLLM 4-bit (Siêu nhẹ)</option>
+              <option value="transformers">Transformers FP16 (An toàn)</option>
+            </select>
+          </div>
+          <div>
+            <label for="coverSeed">Hạt giống (Seed)</label>
+            <select id="coverSeed">
+              <option value="random" selected>Ngẫu nhiên mỗi lần</option>
+              <option value="42">Cố định · 42</option>
+              <option value="100">Cố định · 100</option>
+              <option value="777">Cố định · 777</option>
+              <option value="2026">Cố định · 2026</option>
+            </select>
+          </div>
+        </div>
+        <button class="btn btn-primary" id="btnCover" onclick="startCover()">🎵 Bắt đầu Cover tiếng Việt (48kHz)</button>
+      </div>
+
+      <div class="card progress-wrap" id="coverProgWrap">
+        <div class="card-title">
+          <span id="coverStage">Đang xử lý...</span>
+          <span id="coverPct">0%</span>
+        </div>
+        <div class="bar-bg"><div class="bar-fg" id="coverBar"></div></div>
+        <div class="log-box" id="coverLog"></div>
+      </div>
+
+      <div class="result-card" id="coverResult">
+        <div class="card-title" style="color:#34d399;"><span>✅ Bản Cover 48kHz đã xong!</span></div>
+        <audio id="coverAudio" controls playsinline></audio>
+        <div class="row" id="coverDownloads"></div>
+      </div>
+    </section>
+
+    <!-- TAB 2: TẠO BÀI HÁT MỚI (TEXT TO MUSIC) -->
+    <section id="tab-t2m" class="tab">
+      <div class="card">
+        <div class="card-title"><span>✨ Tạo bài hát tiếng Việt mới (V1 Flash 48kHz)</span></div>
+        <div>
+          <label for="t2mTitle">Tên bài hát</label>
+          <input type="text" id="t2mTitle" placeholder="VD: Khách mời (Bản phối mới)" />
+        </div>
+        <div>
+          <label for="t2mStyle">Phong cách & giọng hát</label>
+          <select id="t2mStyle">
+            <option value="vi_ballad_male" selected>Ballad Việt · Giọng Nam ấm</option>
+            <option value="vi_husky_male">Acoustic Ballad · Giọng Nam trầm khàn</option>
+            <option value="vi_ballad_female">Pop Ballad Việt · Giọng Nữ trong trẻo</option>
+            <option value="vi_bolero_rock">Bolero Power Ballad · Guitar & Dây</option>
+            <option value="vi_acoustic_duet">Song ca Nam Nữ · Guitar mộc</option>
+            <option value="vi_lofi_chill">Indie Chill · Nhẹ nhàng sâu lắng</option>
+            <option value="custom">Tự mô tả ở ô dưới</option>
+          </select>
+        </div>
+        <div>
+          <label for="t2mCustomPrompt">Mô tả bổ sung (tiếng Anh ngắn, có thể bỏ trống)</label>
+          <input type="text" id="t2mCustomPrompt" placeholder="VD: 76 BPM, piano and cello, emotional crescendo chorus" />
+        </div>
+        <div>
+          <label for="t2mLyrics">Lời bài hát tiếng Việt</label>
+          <textarea id="t2mLyrics" placeholder="[Verse 1]&#10;...&#10;[Chorus]&#10;..."></textarea>
+        </div>
+        <div class="grid2">
+          <div>
+            <label for="t2mDur">Thời lượng</label>
+            <select id="t2mDur">
+              <option value="model" selected>AI tự tính theo lời</option>
+              <option value="60">60 giây</option>
+              <option value="120">2 phút</option>
+              <option value="180">3 phút</option>
+              <option value="240">4 phút</option>
+              <option value="300">5 phút</option>
+            </select>
+          </div>
+          <div>
+            <label for="t2mAbc">Soạn bản nhạc ABC trước</label>
+            <select id="t2mAbc">
+              <option value="true" selected>Bật (Giai điệu mượt hơn)</option>
+              <option value="false">Tắt (Sinh nhanh hơn)</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid2">
+          <div>
+            <label for="t2mLm">Động cơ AI (T4)</label>
+            <select id="t2mLm">
+              <option value="nanovllm_8" selected>NanoVLLM 8-bit (Nhanh)</option>
+              <option value="nanovllm_4">NanoVLLM 4-bit (Siêu nhẹ)</option>
+              <option value="transformers">Transformers FP16 (An toàn)</option>
+            </select>
+          </div>
+          <div>
+            <label for="t2mSeed">Seed</label>
+            <select id="t2mSeed">
+              <option value="random" selected>Ngẫu nhiên</option>
+              <option value="42">42</option>
+              <option value="100">100</option>
+              <option value="777">777</option>
+            </select>
+          </div>
+        </div>
+        <button class="btn btn-primary" id="btnT2m" onclick="startT2m()">✨ Tạo bài hát tiếng Việt (48kHz)</button>
+      </div>
+
+      <div class="card progress-wrap" id="t2mProgWrap">
+        <div class="card-title">
+          <span id="t2mStage">Đang xử lý...</span>
+          <span id="t2mPct">0%</span>
+        </div>
+        <div class="bar-bg"><div class="bar-fg" id="t2mBar"></div></div>
+        <div class="log-box" id="t2mLog"></div>
+      </div>
+
+      <div class="result-card" id="t2mResult">
+        <div class="card-title" style="color:#34d399;"><span>✅ Bài hát 48kHz đã xong!</span></div>
+        <audio id="t2mAudio" controls playsinline></audio>
+        <div class="row" id="t2mDownloads"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: THƯ VIỆN -->
+    <section id="tab-library" class="tab">
+      <div class="card">
+        <div class="card-title">
+          <span>📦 Thư viện bài hát & bản nhạc ABC</span>
+          <div class="row">
+            <button class="btn btn-soft" onclick="freeMem()">🧹 Xả RAM</button>
+            <button class="btn btn-soft" onclick="loadHistory()">🔄 Tải lại</button>
+          </div>
+        </div>
+        <div class="hint">Nhấn nút <b>♻️ Cover lại từ ABC</b> trên bất kỳ bài nào để thử giọng/lời khác mà không cần chạy lại SheetSage2.</div>
+      </div>
+      <div id="histList" style="display:flex;flex-direction:column;gap:10px;"></div>
+    </section>
+  </main>
+
+  <nav>
+    <button class="active" data-tab="cover" onclick="switchTab('cover', this)">
+      <span class="ic">🎵</span><span>Cover nhạc</span>
+    </button>
+    <button data-tab="t2m" onclick="switchTab('t2m', this)">
+      <span class="ic">✨</span><span>Tạo bài mới</span>
+    </button>
+    <button data-tab="library" onclick="switchTab('library', this)">
+      <span class="ic">📦</span><span>Thư viện</span>
+    </button>
+  </nav>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+  let uploadedCover = null;
+  let historyItems = [];
+  let activePoller = null;
+
+  function showToast(msg) {
+    const t = document.getElementById('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(t._tm);
+    t._tm = setTimeout(() => t.classList.remove('show'), 3200);
+  }
+
+  function switchTab(name, btn) {
+    document.querySelectorAll('.tab').forEach(s => s.classList.remove('active'));
+    document.getElementById('tab-' + name).classList.add('active');
+    document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
+    if (btn) btn.classList.add('active');
+    else document.querySelector(`nav button[data-tab="${name}"]`)?.classList.add('active');
+    if (name === 'library') loadHistory();
+  }
+
+  async function checkHealth() {
+    const pill = document.getElementById('statusPill');
+    const info = document.getElementById('gpuInfo');
+    try {
+      const r = await fetch('/api/health', { cache: 'no-store' });
+      const d = await r.json();
+      pill.textContent = d.flash_ready ? 'Sẵn sàng' : 'Thiếu model';
+      pill.className = 'pill ' + (d.flash_ready ? 'ok' : 'err');
+      info.textContent = `${d.gpu} · VRAM trống ${d.vram_free_gb}/${d.vram_total_gb} GB · SheetSage2 ${d.sheetsage2_ready ? '✓' : '✗'}`;
+    } catch (e) {
+      pill.textContent = 'Mất kết nối';
+      pill.className = 'pill err';
+    }
+  }
+
+  // Materialize file via arrayBuffer() to avoid iOS / zcontainer WKWebView streaming FormData bugs
+  document.getElementById('coverFile').addEventListener('change', async (ev) => {
+    const f = ev.target.files && ev.target.files[0];
+    if (!f) return;
+    const lbl = document.getElementById('uploadLabel');
+    const sub = document.getElementById('uploadSub');
+    lbl.textContent = `⏳ Đang tải lên: ${f.name}...`;
+    sub.textContent = `Kích thước: ${(f.size / 1024 / 1024).toFixed(2)} MB`;
+    try {
+      const buf = await f.arrayBuffer();
+      const blob = new Blob([buf], { type: f.type || 'application/octet-stream' });
+      const fd = new FormData();
+      fd.append('file', blob, f.name);
+      const r = await fetch('/api/upload', { method: 'POST', body: fd });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.detail || 'Tải file thất bại');
+      uploadedCover = d;
+      document.getElementById('reuseAbc').value = '';
+      lbl.textContent = `✅ ${d.name}`;
+      sub.textContent = `Thời lượng: ${d.duration}s · ${(d.size_bytes / 1024 / 1024).toFixed(2)} MB`;
+      showToast('Đã tải bài hát gốc lên Colab!');
+    } catch (e) {
+      uploadedCover = null;
+      lbl.textContent = '❌ Tải file lỗi — chạm để chọn lại';
+      sub.textContent = e.message;
+      showToast('Lỗi: ' + e.message);
+    }
+  });
+
+  function renderDownloadButtons(container, entry) {
+    const id = entry.id;
+    let html = `
+      <a class="btn btn-soft" href="/api/download/${encodeURIComponent(id)}/cover_320k.mp3" target="_blank" rel="noopener">⬇️ Tải MP3 320k</a>
+      <a class="btn btn-soft" href="/api/download/${encodeURIComponent(id)}/cover_48k.wav" target="_blank" rel="noopener">⬇️ Tải WAV 48kHz</a>
+    `;
+    if (entry.has_abc) {
+      html += `<a class="btn btn-soft" href="/api/download/${encodeURIComponent(id)}/score.abc" target="_blank" rel="noopener">🎼 Tải score.abc</a>`;
+    }
+    container.innerHTML = html;
+  }
+
+  async function pollJob(jobId, prefix) {
+    if (activePoller) clearInterval(activePoller);
+    const wrap = document.getElementById(prefix + 'ProgWrap');
+    const stage = document.getElementById(prefix + 'Stage');
+    const pct = document.getElementById(prefix + 'Pct');
+    const bar = document.getElementById(prefix + 'Bar');
+    const logEl = document.getElementById(prefix + 'Log');
+    const resEl = document.getElementById(prefix + 'Result');
+    const audioEl = document.getElementById(prefix + 'Audio');
+    const dlEl = document.getElementById(prefix + 'Downloads');
+    const btn = document.getElementById(prefix === 'cover' ? 'btnCover' : 'btnT2m');
+
+    wrap.classList.add('show');
+    resEl.classList.remove('show');
+    btn.disabled = true;
+
+    const tick = async () => {
+      try {
+        const r = await fetch('/api/job/' + encodeURIComponent(jobId), { cache: 'no-store' });
+        if (!r.ok) return;
+        const j = await r.json();
+        stage.textContent = j.stage || 'Đang chạy...';
+        pct.textContent = (j.progress || 0) + '%';
+        bar.style.width = (j.progress || 0) + '%';
+        logEl.textContent = (j.logs || []).join('\n');
+        logEl.scrollTop = logEl.scrollHeight;
+
+        if (j.status === 'done') {
+          clearInterval(activePoller);
+          activePoller = null;
+          btn.disabled = false;
+          if (j.result) {
+            audioEl.src = j.result.files.mp3 + '?t=' + Date.now();
+            renderDownloadButtons(dlEl, j.result);
+            resEl.classList.add('show');
+          }
+          showToast('🎉 Đã tạo xong bài hát 48kHz!');
+          loadHistory();
+          checkHealth();
+        } else if (j.status === 'error') {
+          clearInterval(activePoller);
+          activePoller = null;
+          btn.disabled = false;
+          stage.textContent = '❌ Có lỗi xảy ra';
+          showToast('Lỗi: ' + (j.error || 'Không xác định'));
+          checkHealth();
+        }
+      } catch (e) {}
+    };
+    await tick();
+    activePoller = setInterval(tick, 2200);
+  }
+
+  async function startCover() {
+    const reuseId = document.getElementById('reuseAbc').value;
+    const customAbc = document.getElementById('customAbc').value.trim();
+    const lyrics = document.getElementById('coverLyrics').value.trim();
+    if (!uploadedCover && !reuseId && !customAbc) {
+      showToast('Hãy chọn bài hát gốc (hoặc chọn ABC đã lưu)!');
+      return;
+    }
+    if (!lyrics) {
+      showToast('Hãy nhập lời bài hát tiếng Việt!');
+      return;
+    }
+    let srcDur = uploadedCover ? uploadedCover.duration : 0;
+    let title = uploadedCover ? uploadedCover.name : 'Cover từ ABC';
+    if (reuseId) {
+      const found = historyItems.find(x => x.id === reuseId);
+      if (found) {
+        srcDur = found.source_duration || found.duration || 0;
+        title = found.title;
+      }
+    }
+    const fd = new FormData();
+    fd.append('mode', 'cover');
+    fd.append('src_path', uploadedCover ? uploadedCover.path : '');
+    fd.append('title', title);
+    fd.append('reuse_abc_id', reuseId);
+    fd.append('custom_abc', customAbc);
+    fd.append('source_duration', String(srcDur));
+    fd.append('melody_only', document.getElementById('coverMode').value);
+    fd.append('style_preset', document.getElementById('coverStyle').value);
+    fd.append('custom_prompt', document.getElementById('coverCustomPrompt').value);
+    fd.append('lyrics', lyrics);
+    fd.append('duration_choice', document.getElementById('coverDur').value);
+    fd.append('lm_mode', document.getElementById('coverLm').value);
+    fd.append('seed_choice', document.getElementById('coverSeed').value);
+
+    try {
+      const r = await fetch('/api/generate', { method: 'POST', body: fd });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.detail || 'Không gửi được tác vụ');
+      pollJob(d.job_id, 'cover');
+    } catch (e) {
+      showToast('Lỗi: ' + e.message);
+    }
+  }
+
+  async function startT2m() {
+    const lyrics = document.getElementById('t2mLyrics').value.trim();
+    if (!lyrics) {
+      showToast('Hãy nhập lời bài hát tiếng Việt!');
+      return;
+    }
+    const fd = new FormData();
+    fd.append('mode', 't2m');
+    fd.append('title', document.getElementById('t2mTitle').value.trim() || 'Bài hát Việt (V1 Flash)');
+    fd.append('style_preset', document.getElementById('t2mStyle').value);
+    fd.append('custom_prompt', document.getElementById('t2mCustomPrompt').value);
+    fd.append('lyrics', lyrics);
+    fd.append('duration_choice', document.getElementById('t2mDur').value);
+    fd.append('use_abc', document.getElementById('t2mAbc').value);
+    fd.append('lm_mode', document.getElementById('t2mLm').value);
+    fd.append('seed_choice', document.getElementById('t2mSeed').value);
+
+    try {
+      const r = await fetch('/api/generate', { method: 'POST', body: fd });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.detail || 'Không gửi được tác vụ');
+      pollJob(d.job_id, 't2m');
+    } catch (e) {
+      showToast('Lỗi: ' + e.message);
+    }
+  }
+
+  async function reuseFromHistory(id) {
+    const item = historyItems.find(x => x.id === id);
+    if (!item) return;
+    document.getElementById('reuseAbc').value = id;
+    if (item.lyrics && !document.getElementById('coverLyrics').value.trim()) {
+      document.getElementById('coverLyrics').value = item.lyrics;
+    }
+    try {
+      const r = await fetch('/api/abc/' + encodeURIComponent(id));
+      if (r.ok) {
+        const d = await r.json();
+        document.getElementById('customAbc').value = '';
+        showToast(`Đã nạp ABC của "${item.title}" (${d.abc.length} ký tự)!`);
+      }
+    } catch (e) {}
+    switchTab('cover');
+  }
+
+  async function deleteItem(id) {
+    if (!confirm('Xóa bài này khỏi thư viện?')) return;
+    await fetch('/api/history/' + encodeURIComponent(id), { method: 'DELETE' });
+    loadHistory();
+  }
+
+  async function freeMem() {
+    await fetch('/api/free', { method: 'POST' });
+    showToast('🧹 Đã xả RAM & VRAM!');
+    checkHealth();
+  }
+
+  async function loadHistory() {
+    try {
+      const r = await fetch('/api/history', { cache: 'no-store' });
+      const d = await r.json();
+      historyItems = d.items || [];
+
+      // Populate ABC reuse selector
+      const sel = document.getElementById('reuseAbc');
+      const prev = sel.value;
+      sel.innerHTML = '<option value="">-- Tải bài mới ở trên --</option>';
+      historyItems.filter(x => x.has_abc).forEach(x => {
+        const opt = document.createElement('option');
+        opt.value = x.id;
+        opt.textContent = `🎼 ${x.title} (${x.source_duration || x.duration}s · ${x.created_at.slice(11,16)})`;
+        sel.appendChild(opt);
+      });
+      if (prev) sel.value = prev;
+
+      const list = document.getElementById('histList');
+      if (!historyItems.length) {
+        list.innerHTML = '<div class="card"><div class="hint" style="text-align:center;">Chưa có bài hát nào. Hãy qua tab <b>Cover nhạc</b> hoặc <b>Tạo bài mới</b>!</div></div>';
+        return;
+      }
+      list.innerHTML = historyItems.map(x => `
+        <div class="hist-item">
+          <div class="hist-head">
+            <div>
+              <div class="hist-title">${escapeHtml(x.title)}</div>
+              <div class="hist-meta">${x.created_at} · ${x.duration}s · xử lý ${x.elapsed}s</div>
+            </div>
+            <span class="badge ${x.kind === 'cover' ? 'cover' : ''}">${x.kind === 'cover' ? 'COVER' : 'T2M'}</span>
+          </div>
+          <audio controls playsinline preload="none" src="${x.files.mp3}"></audio>
+          <div class="row">
+            <a class="btn btn-soft" href="/api/download/${encodeURIComponent(x.id)}/cover_320k.mp3" target="_blank" rel="noopener">⬇️ MP3</a>
+            <a class="btn btn-soft" href="/api/download/${encodeURIComponent(x.id)}/cover_48k.wav" target="_blank" rel="noopener">⬇️ WAV 48k</a>
+            ${x.has_abc ? `<button class="btn btn-soft" onclick="reuseFromHistory('${x.id}')">♻️ Cover lại từ ABC</button>` : ''}
+            <button class="btn btn-danger" onclick="deleteItem('${x.id}')">🗑️</button>
+          </div>
+        </div>
+      `).join('');
+    } catch (e) {}
+  }
+
+  function escapeHtml(s) {
+    return String(s || '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+  }
+
+  checkHealth();
+  loadHistory();
+  setInterval(checkHealth, 15000);
+</script>
+</body>
+</html>
