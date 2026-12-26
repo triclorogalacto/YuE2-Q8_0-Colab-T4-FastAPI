@@ -317,6 +317,12 @@ async def run_comfy_job(job_id: str, params: Dict[str, Any]) -> None:
     log_offset = COMFY_LOG_PATH.stat().st_size if COMFY_LOG_PATH.is_file() else 0
 
     try:
+        # Xả sạch bộ nhớ/model cũ trong ComfyUI trước khi nhận tác vụ mới (tránh đầy 12.7 GB RAM Colab)
+        try:
+            await asyncio.to_thread(_http_json, "POST", "/free", {"unload_models": True, "free_memory": True}, 10.0)
+        except Exception:
+            pass
+
         workflow = params["workflow"]
         prompt = build_comfy_prompt(
             workflow=workflow,
@@ -352,27 +358,38 @@ async def run_comfy_job(job_id: str, params: Dict[str, Any]) -> None:
 
         # Theo dõi tiến trình qua /history & /queue & log trực tiếp của ComfyUI
         history_item: Optional[Dict[str, Any]] = None
-        last_log_push = 0.0
+        last_tqdm_push = 0.0
         while True:
             await asyncio.sleep(1.5)
             log_offset, new_lines = _read_new_comfy_logs(log_offset)
-            for ln in new_lines[-12:]:
-                # Bắt tiến độ từng bước KSampler hoặc LM trong log ComfyUI
+            for ln in new_lines[-20:]:
+                low = ln.lower()
+                is_tqdm = "%|" in ln
                 m_pct = re.search(r"(\d+)%\|", ln)
-                if "sheetsage" in ln.lower() or "abc" in ln.lower():
+                if "sheetsage" in low:
                     job["stage"] = NODE_TITLES["5"]
-                    job["progress"] = max(job["progress"], 22)
-                elif "prompt executed" in ln.lower():
+                    job["progress"] = max(job["progress"], 20)
+                elif "ace music flash" in low and m_pct:
+                    pct_val = int(m_pct.group(1))
+                    job["stage"] = f"ACE Music V1 Flash đang sinh music tokens ({pct_val}%)..."
+                    job["progress"] = max(job["progress"], min(58, 22 + int(pct_val * 0.36)))
+                elif "yue2temodel" in low or "yue2" in low:
+                    job["stage"] = NODE_TITLES["7"]
+                    job["progress"] = max(job["progress"], 62)
+                elif "prompt executed" in low:
                     job["progress"] = max(job["progress"], 92)
                 elif m_pct:
                     pct_val = int(m_pct.group(1))
-                    if job["progress"] < 55:
-                        job["progress"] = max(job["progress"], min(55, 25 + int(pct_val * 0.30)))
+                    if job["progress"] >= 58:
+                        job["stage"] = f"KSampler đang dựng sóng âm thanh ({pct_val}%)..."
+                        job["progress"] = max(job["progress"], min(90, 62 + int(pct_val * 0.28)))
                     else:
-                        job["progress"] = max(job["progress"], min(90, 55 + int(pct_val * 0.35)))
-                if not re.match(r"^\d+%\|", ln) or (time.time() - last_log_push > 4.0):
+                        job["progress"] = max(job["progress"], min(55, 25 + int(pct_val * 0.30)))
+
+                if (not is_tqdm) or (time.time() - last_tqdm_push > 4.0):
                     job["logs"].append(ln[:260])
-                    last_log_push = time.time()
+                    if is_tqdm:
+                        last_tqdm_push = time.time()
             if len(job["logs"]) > 200:
                 job["logs"] = job["logs"][-200:]
 
@@ -451,11 +468,18 @@ async def run_comfy_job(job_id: str, params: Dict[str, Any]) -> None:
         job["progress"] = 100
         job["stage"] = "✅ Hoàn tất!"
         job["status"] = "done"
+        try:
+            await asyncio.to_thread(_http_json, "POST", "/free", {"unload_models": True, "free_memory": True}, 10.0)
+        except Exception:
+            pass
     except Exception as exc:
+        msg = str(exc)
+        if "Connection refused" in msg:
+            msg += " — ComfyUI có thể vừa bị tràn RAM Colab (12.7 GB) và đang tự khởi động lại; hãy đợi ~15 giây rồi thử lại (hoặc chọn Workflow 02 Thuần Flash nhẹ RAM hơn 3.7 GB)."
         job["status"] = "error"
-        job["error"] = str(exc)
+        job["error"] = msg
         job["stage"] = "❌ Lỗi"
-        job["logs"].append(f"❌ {exc}")
+        job["logs"].append(f"❌ {msg}")
 
 
 @app.get("/", response_class=HTMLResponse)
