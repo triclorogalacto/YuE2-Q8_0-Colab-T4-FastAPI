@@ -2019,15 +2019,16 @@ def _strip_vi_tones(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", s)
 
 
-def trim_audio_with_fade(src_wav: Path, dst_wav: Path, end_sec: float, fade_sec: float = 0.06) -> None:
+def trim_audio_with_fade(src_wav: Path, dst_wav: Path, end_sec: float, fade_sec: float = 0.28) -> None:
     dur = max(0.5, float(end_sec))
-    fade_st = max(0.0, dur - fade_sec)
+    eff_fade = min(float(fade_sec), max(0.05, dur * 0.25))
+    fade_st = max(0.0, dur - eff_fade)
     tmp_out = dst_wav.with_suffix(".trim_tmp.wav")
     subprocess.run(
         [
             "ffmpeg", "-y", "-i", str(src_wav),
             "-t", f"{dur:.3f}",
-            "-af", f"afade=t=out:st={fade_st:.3f}:d={fade_sec:.3f}",
+            "-af", f"afade=t=out:st={fade_st:.3f}:d={eff_fade:.3f}:curve=qsin",
             str(tmp_out),
         ],
         stdout=subprocess.DEVNULL,
@@ -2130,16 +2131,16 @@ async def auto_trim_repeated_intro_tail(
             return None
 
         loop_start = norm_w[loop_idx][0]
-        prev_end = norm_w[loop_idx - 1][1] if loop_idx > 0 else max(0.0, loop_start - 0.1)
-        cut_t = min(loop_start - 0.05, prev_end + 0.32)
+        # Giữ trọn 100% tiếng ngân của chữ cuối cho tới sát ngay trước chữ lặp (không cắt sớm ở prev_end + 0.32s!)
+        cut_t = loop_start - 0.04
         cut_t = max(seg_dur * 0.65, min(full_dur - 0.15, round(cut_t, 2)))
         if cut_t >= full_dur - 0.15:
             return None
 
-        await asyncio.to_thread(trim_audio_with_fade, full_wav, out_wav, cut_t, 0.06)
+        await asyncio.to_thread(trim_audio_with_fade, full_wav, out_wav, cut_t, 0.30)
         snippet = " ".join(x[2] for x in norm_w[loop_idx : loop_idx + 4])
         log_list.append(
-            f"✂️ Đã phát hiện & tự cắt bỏ đoạn lặp câu đầu (\"{snippet}\" lúc {loop_start:.1f}s) → cắt gọn còn {cut_t:.2f}s (còn nút cắt/khôi phục ngay dưới trình phát)!"
+            f"✂️ Đã giữ trọn tiếng ngân & tự cắt bỏ đoạn lặp (\"{snippet}\" lúc {loop_start:.1f}s) → {cut_t:.2f}s (fade mượt 0.3s)!"
         )
         return cut_t
     except Exception:
@@ -3372,7 +3373,7 @@ async def api_segments_trim_tail(
     trim_sec: float = Form(0.5),
     reset: str = Form("false"),
 ) -> JSONResponse:
-    """Cắt nhanh đuôi lặp của đoạn (0.2s, không cần tạo lại) hoặc khôi phục bản đầy đủ."""
+    """Cắt/nới nhanh đuôi đoạn (0.2s, luôn cắt sạch từ bản full để không bị double-fade mất tiếng ngân)."""
     pid = Path(project_id).name
     proj_dir = SEG_PROJECTS_DIR / pid
     proj = load_seg_project(pid)
@@ -3388,12 +3389,18 @@ async def api_segments_trim_tail(
     if not full_wav.is_file():
         shutil.copy2(out_wav, full_wav)
 
+    full_dur = probe_audio_duration(full_wav)
     if reset.lower() == "true":
         shutil.copy2(full_wav, out_wav)
     else:
         cur_dur = probe_audio_duration(out_wav)
-        new_dur = round(max(1.5, cur_dur - max(0.1, min(10.0, float(trim_sec)))), 2)
-        await asyncio.to_thread(trim_audio_with_fade, out_wav, out_wav, new_dur, 0.06)
+        # trim_sec > 0 là cắt bớt; trim_sec < 0 là nới lại tiếng ngân từ bản full!
+        delta = max(-10.0, min(10.0, float(trim_sec)))
+        new_dur = round(max(1.5, min(full_dur, cur_dur - delta)), 2)
+        if new_dur >= full_dur - 0.05:
+            shutil.copy2(full_wav, out_wav)
+        else:
+            await asyncio.to_thread(trim_audio_with_fade, full_wav, out_wav, new_dur, 0.28)
 
     await asyncio.to_thread(convert_wav_to_mp3, out_wav, out_mp3)
     seg["gen_duration"] = probe_audio_duration(out_mp3)
