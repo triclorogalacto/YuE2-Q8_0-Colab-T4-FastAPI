@@ -323,25 +323,62 @@
 
         <!-- GHÉP BÀI HOÀN CHỈNH -->
         <div class="card">
-          <div class="card-title"><span>3. Ghép các đoạn thành bài hoàn chỉnh</span></div>
+          <div class="card-title"><span>3. Ghép đoạn & Đồng nhất 1 giọng (Seed-VC)</span></div>
           <div class="grid2">
             <div>
               <label for="asmMode">Chế độ ghép bài</label>
               <select id="asmMode">
-                <option value="original_beat" selected>🎹 Ghép Vocal Việt vào Beat gốc 100% (Khuyên dùng)</option>
-                <option value="ai_mix">🎼 Nối mượt bản phối mới của V1 Flash</option>
+                <option value="original_beat" selected>🎹 Vocal Việt + Beat gốc 100% (Khuyên dùng)</option>
+                <option value="ai_mix">🎼 Nối mượt bản phối mới V1 Flash</option>
               </select>
             </div>
             <div>
               <label for="asmBalance">Cân bằng âm lượng</label>
               <select id="asmBalance">
-                <option value="1.5:-1.5" selected>Vocal +1.5dB / Beat -1.5dB (Chuẩn)</option>
+                <option value="1.5:-1.5" selected>Vocal +1.5dB / Beat -1.5dB</option>
                 <option value="3.0:-2.0">Vocal +3dB / Beat -2dB (Nổi giọng)</option>
                 <option value="0.0:0.0">Cân bằng 0dB / 0dB</option>
               </select>
             </div>
           </div>
-          <button class="btn btn-green" id="btnAssemble" onclick="startAssemble()">🎧 Ghép bài Cover hoàn chỉnh (48kHz)</button>
+          <div>
+            <label for="asmSeedvcRef">🎙️ Đồng nhất 1 màu giọng cho toàn bộ các đoạn (Seed-VC)</label>
+            <select id="asmSeedvcRef" onchange="onSeedvcRefChange()">
+              <option value="orig_singer" selected>🎙️ Giọng ca sĩ bài gốc (Mặc định · Đồng nhất 100%)</option>
+              <option value="custom">📁 Tải file giọng mẫu riêng (MP3/WAV)</option>
+              <option value="off">Tắt Seed-VC (Giữ nguyên giọng từng đoạn V1 Flash)</option>
+            </select>
+          </div>
+          <div id="asmCustomRefWrap" style="display:none;">
+            <div class="upload-box" style="padding:10px;">
+              <input type="file" id="asmRefFile" accept=".mp3,.wav,.m4a,.flac,.ogg,.aac,audio/mpeg,audio/wav,audio/mp4,audio/flac" />
+              <div class="upload-main" id="asmRefLabel" style="font-size:12.5px;">📁 Chạm để chọn file giọng mẫu (10–30s)</div>
+              <div class="upload-sub" id="asmRefSub">Tự trích 15s hát rõ nhất làm mẫu cho Seed-VC</div>
+            </div>
+          </div>
+          <div class="grid2" id="asmSeedvcOpts">
+            <div>
+              <label for="asmSeedvcSteps">Độ mịn Seed-VC</label>
+              <select id="asmSeedvcSteps">
+                <option value="25">25 bước · Nhanh</option>
+                <option value="35" selected>35 bước · Chuẩn Studio</option>
+                <option value="50">50 bước · Rất mịn</option>
+              </select>
+            </div>
+            <div>
+              <label for="asmSeedvcShift">Dịch tông Seed-VC</label>
+              <select id="asmSeedvcShift">
+                <option value="0" selected>0 bán cung (Giữ đúng tông)</option>
+                <option value="2">+2 bán cung</option>
+                <option value="4">+4 bán cung</option>
+                <option value="12">+12 (Nam → Nữ)</option>
+                <option value="-2">-2 bán cung</option>
+                <option value="-4">-4 bán cung</option>
+                <option value="-12">-12 (Nữ → Nam)</option>
+              </select>
+            </div>
+          </div>
+          <button class="btn btn-green" id="btnAssemble" onclick="startAssemble()">🎧 Đồng nhất giọng & Ghép bài hoàn chỉnh (48kHz)</button>
         </div>
 
         <div class="result-card" id="segResult">
@@ -626,6 +663,7 @@
 <script>
   let uploadedSeg = null;
   let uploadedCover = null;
+  let uploadedCustomRef = null;
   let currentProject = null;
   let historyItems = [];
   let activePoller = null;
@@ -709,6 +747,44 @@
     );
   });
 
+  document.getElementById('asmRefFile').addEventListener('change', (ev) => {
+    const f = ev.target.files && ev.target.files[0];
+    if (!f) return;
+    const lbl = document.getElementById('asmRefLabel');
+    const sub = document.getElementById('asmRefSub');
+    uploadAudioSafe(
+      f,
+      (file) => { lbl.textContent = `⏳ Đang tải giọng mẫu: ${file.name}...`; sub.textContent = `${(file.size/1048576).toFixed(2)} MB`; },
+      (d) => { uploadedCustomRef = d; lbl.textContent = `✅ Giọng mẫu: ${d.name}`; sub.textContent = `Thời lượng: ${d.duration}s (tự lấy 15s hát rõ nhất)`; showToast('Đã tải giọng mẫu cho Seed-VC!'); },
+      (e) => { uploadedCustomRef = null; lbl.textContent = '❌ Tải file lỗi — chạm để chọn lại'; sub.textContent = e.message; showToast('Lỗi: ' + e.message); }
+    );
+  });
+
+  function onSeedvcRefChange() {
+    const v = document.getElementById('asmSeedvcRef')?.value || 'off';
+    const customWrap = document.getElementById('asmCustomRefWrap');
+    const optsWrap = document.getElementById('asmSeedvcOpts');
+    if (customWrap) customWrap.style.display = (v === 'custom') ? 'block' : 'none';
+    if (optsWrap) optsWrap.style.display = (v === 'off') ? 'none' : 'grid';
+  }
+
+  function refreshSeedvcRefOptions(proj) {
+    const sel = document.getElementById('asmSeedvcRef');
+    if (!sel) return;
+    const prev = sel.value || 'orig_singer';
+    const doneSegs = (proj.segments || []).filter(s => s.status === 'done');
+    let opts = `<option value="orig_singer">🎙️ Giọng ca sĩ bài gốc (Đồng nhất 100%)</option>`;
+    doneSegs.forEach(s => {
+      opts += `<option value="seg:${s.idx}">🎤 Lấy giọng V1 Flash của Đoạn ${s.idx} làm chuẩn</option>`;
+    });
+    opts += `<option value="custom">📁 Tải file giọng mẫu riêng (MP3/WAV)</option>`;
+    opts += `<option value="off">Tắt Seed-VC (Giữ nguyên giọng từng đoạn)</option>`;
+    sel.innerHTML = opts;
+    if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
+    else sel.value = 'orig_singer';
+    onSeedvcRefChange();
+  }
+
   function renderDownloadButtons(container, entry) {
     const id = entry.id;
     let html = `
@@ -781,6 +857,7 @@
     document.getElementById('segProjTitle').textContent = `✂️ ${proj.title}`;
     document.getElementById('segProjCount').textContent = `${doneN}/${(proj.segments || []).length} đoạn xong`;
     document.getElementById('segBeatAudio').src = proj.beat_mp3 || '';
+    refreshSeedvcRefOptions(proj);
 
     // Bảo toàn lời và loại đoạn người dùng đang chọn trên DOM nếu cùng project
     const draftLyrics = {};
@@ -977,12 +1054,22 @@
 
   async function startAssemble() {
     if (!currentProject) return;
+    const seedvcRef = document.getElementById('asmSeedvcRef')?.value || 'orig_singer';
+    if (seedvcRef === 'custom' && !uploadedCustomRef) {
+      showToast('Hãy tải file giọng mẫu lên trước khi ghép!');
+      return;
+    }
     const [vDb, bDb] = (document.getElementById('asmBalance').value || '1.5:-1.5').split(':');
     const fd = new FormData();
     fd.append('project_id', currentProject.id);
     fd.append('assemble_mode', document.getElementById('asmMode').value);
     fd.append('vocal_db', vDb);
     fd.append('beat_db', bDb);
+    fd.append('seedvc_ref', seedvcRef);
+    fd.append('seedvc_custom_ref', uploadedCustomRef ? uploadedCustomRef.path : '');
+    fd.append('seedvc_steps', document.getElementById('asmSeedvcSteps')?.value || '35');
+    fd.append('seedvc_cfg', '0.7');
+    fd.append('seedvc_shift', document.getElementById('asmSeedvcShift')?.value || '0');
     try {
       const r = await fetch('/api/segments/assemble', { method: 'POST', body: fd });
       const d = await r.json();

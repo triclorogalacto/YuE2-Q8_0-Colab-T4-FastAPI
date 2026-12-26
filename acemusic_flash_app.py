@@ -25,7 +25,9 @@ SHEETSAGE_ROOT = MODELS_DIR / "sheetsage2"
 HISSY_PATH = MODELS_DIR / "audio-encoder" / "hissyfilter" / "hissyfilter.safetensors"
 ACEMUSIC_PYTHON = Path(os.environ.get("ACEMUSIC_VENV_PYTHON", "/content/acemusic_venv/bin/python"))
 SHEETSAGE_PYTHON = Path(os.environ.get("SHEETSAGE_VENV_PYTHON", "/content/sheetsage2_venv/bin/python"))
+SEEDVC_DIR = Path("/content/seed-vc")
 RUNNER_SCRIPT = UI_DIR / "flash_runner.py"
+SEEDVC_BATCH_SCRIPT = UI_DIR / "seedvc_batch.py"
 
 for d in (UPLOAD_DIR, OUT_DIR, UI_DIR):
     d.mkdir(parents=True, exist_ok=True)
@@ -1478,7 +1480,7 @@ def detect_vocal_segments(
             merged_groups[1] = merged_groups[0] + merged_groups[1]
             merged_groups.pop(0)
 
-    # 4. Tạo mốc [start, end] có đệm nhẹ (0.35s đầu, 0.55s cuối) và khóa không chồng lấn giữa các đoạn
+    # 4. Tạo mốc [start, end] có đệm nhẹ (0.35s đầu, 0.85s cuối chống cắt chữ cuối) và khóa không chồng lấn giữa các đoạn
     segments: List[Dict[str, Any]] = []
     for idx, grp in enumerate(merged_groups):
         raw_s = grp[0][0]
@@ -1490,7 +1492,7 @@ def detect_vocal_segments(
         if idx > 0:
             mid_prev = (prev_e + raw_s) * 0.5
             pad_s = max(pad_s, mid_prev)
-        pad_e = min(total_dur, raw_e + 0.55)
+        pad_e = min(total_dur, raw_e + 0.85)
         if idx + 1 < len(merged_groups):
             mid_next = (raw_e + next_s) * 0.5
             pad_e = min(pad_e, mid_next)
@@ -1734,8 +1736,13 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
         job["logs"].append(density_msg)
 
         # 2. Chạy ACE Music V1 Flash cho đúng đoạn ngắn này (~1–1.5 phút!)
-        job["stage"] = f"2/3 ACE Music V1 Flash đang hát Đoạn {seg_idx} ({seg['duration']}s)..."
+        # Thêm +2.5s đệm đuôi vì code_generation_budget cắt cứng đúng tại duration (không có tail allowance)
+        gen_dur = round(min(600.0, seg_dur + 2.5), 1)
+        job["stage"] = f"2/3 ACE Music V1 Flash đang hát Đoạn {seg_idx} ({seg['duration']}s + 2.5s đệm đuôi)..."
         job["progress"] = 42
+        job["logs"].append(
+            f"🛡️ Đệm đuôi chống cắt chữ cuối: đoạn gốc {seg_dur:.1f}s → trần sinh {gen_dur:.1f}s"
+        )
         caption = format_caption(params["style_preset"], params.get("custom_prompt", ""), is_vietnamese=True)
         seed_raw = str(params.get("seed_choice", "random"))
         seed_val = int(seed_raw) if seed_raw != "random" and seed_raw.lstrip("-").isdigit() else None
@@ -1744,7 +1751,7 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
             job_dir=seg_work_dir,
             caption=caption,
             lyrics=norm_lyrics,
-            duration=seg_dur,
+            duration=gen_dur,
             seed=seed_val,
             score_path=score_path,
             use_abc=False,
@@ -1796,6 +1803,374 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
         job["logs"].append("🧹 Đã xả sạch RAM & VRAM!")
 
 
+SEEDVC_BATCH_CODE = r'''"""Batch singing voice conversion using Plachtaa/seed-vc (loads models ONCE on GPU, saves via soundfile)."""
+import argparse
+import gc
+import json
+import os
+import sys
+import time
+import warnings
+from pathlib import Path
+
+warnings.simplefilter("ignore")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--seedvc-dir", required=True)
+    parser.add_argument("--target", required=True)
+    parser.add_argument("--pairs-json", required=True)
+    parser.add_argument("--diffusion-steps", type=int, default=35)
+    parser.add_argument("--cfg-rate", type=float, default=0.7)
+    parser.add_argument("--semi-tone-shift", type=int, default=0)
+    parser.add_argument("--fp16", action="store_true", default=True)
+    args = parser.parse_args()
+
+    os.chdir(args.seedvc_dir)
+    if args.seedvc_dir not in sys.path:
+        sys.path.insert(0, args.seedvc_dir)
+    os.environ["HF_HUB_CACHE"] = "./checkpoints/hf_cache"
+    os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
+
+    import librosa
+    import numpy as np
+    import soundfile as sf
+    import torch
+    import torchaudio
+    import inference as svc
+
+    pairs = json.loads(Path(args.pairs_json).read_text(encoding="utf-8"))
+    if not pairs:
+        print("[Seed-VC] Không có đoạn nào cần xử lý.", flush=True)
+        return
+
+    load_ns = argparse.Namespace(
+        checkpoint=None,
+        config=None,
+        f0_condition=True,
+        fp16=args.fp16,
+    )
+    t0 = time.time()
+    print(f"[Seed-VC] Đang nạp model hát 44kHz (F0 RMVPE + DiT + BigVGAN)...", flush=True)
+    model, semantic_fn, f0_fn, vocoder_fn, campplus_model, mel_fn, mel_fn_args = svc.load_models(load_ns)
+    device = svc.device
+    sr = 44100
+    hop_length = 512
+    max_context_window = sr // hop_length * 30
+    overlap_frame_len = 16
+    overlap_wave_len = overlap_frame_len * hop_length
+    print(f"[Seed-VC] Đã nạp model xong trong {time.time() - t0:.1f}s! Bắt đầu đồng nhất {len(pairs)} đoạn...", flush=True)
+
+    ref_np = librosa.load(args.target, sr=sr)[0]
+    ref_audio = torch.tensor(ref_np[: sr * 15]).unsqueeze(0).float().to(device)
+    ori_waves_16k = torchaudio.functional.resample(ref_audio, sr, 16000)
+
+    with torch.no_grad():
+        S_ori = semantic_fn(ori_waves_16k)
+        mel2 = mel_fn(ref_audio.to(device).float())
+        target2_lengths = torch.LongTensor([mel2.size(2)]).to(mel2.device)
+        feat2 = torchaudio.compliance.kaldi.fbank(
+            ori_waves_16k, num_mel_bins=80, dither=0, sample_frequency=16000
+        )
+        feat2 = feat2 - feat2.mean(dim=0, keepdim=True)
+        style2 = campplus_model(feat2.unsqueeze(0))
+        F0_ori = torch.from_numpy(f0_fn(ori_waves_16k[0], thred=0.03)).to(device)[None]
+        prompt_condition, _, _, _, _ = model.length_regulator(
+            S_ori, ylens=target2_lengths, n_quantizers=3, f0=F0_ori
+        )
+        max_source_window = max(256, max_context_window - mel2.size(2))
+
+        for idx, item in enumerate(pairs, 1):
+            src_path = item["src"]
+            dst_path = item["dst"]
+            label = item.get("label", f"Đoạn {idx}")
+            ts = time.time()
+            src_np = librosa.load(src_path, sr=sr)[0]
+            if len(src_np) < int(sr * 0.25):
+                sf.write(dst_path, src_np, sr)
+                continue
+
+            source_audio = torch.tensor(src_np).unsqueeze(0).float().to(device)
+            converted_waves_16k = torchaudio.functional.resample(source_audio, sr, 16000)
+            if converted_waves_16k.size(-1) <= 16000 * 30:
+                S_alt = semantic_fn(converted_waves_16k)
+            else:
+                overlapping_time = 5
+                S_alt_list = []
+                buffer = None
+                traversed_time = 0
+                while traversed_time < converted_waves_16k.size(-1):
+                    if buffer is None:
+                        chunk = converted_waves_16k[:, traversed_time : traversed_time + 16000 * 30]
+                    else:
+                        chunk = torch.cat(
+                            [buffer, converted_waves_16k[:, traversed_time : traversed_time + 16000 * (30 - overlapping_time)]],
+                            dim=-1,
+                        )
+                    S_alt_c = semantic_fn(chunk)
+                    if traversed_time == 0:
+                        S_alt_list.append(S_alt_c)
+                    else:
+                        S_alt_list.append(S_alt_c[:, 50 * overlapping_time :])
+                    buffer = chunk[:, -16000 * overlapping_time :]
+                    traversed_time += 30 * 16000 if traversed_time == 0 else chunk.size(-1) - 16000 * overlapping_time
+                S_alt = torch.cat(S_alt_list, dim=1)
+
+            mel = mel_fn(source_audio.to(device).float())
+            target_lengths = torch.LongTensor([int(mel.size(2))]).to(mel.device)
+
+            F0_alt = torch.from_numpy(f0_fn(converted_waves_16k[0], thred=0.03)).to(device)[None]
+            shifted_f0_alt = F0_alt.clone()
+            if args.semi_tone_shift != 0:
+                shifted_f0_alt[F0_alt > 1] = svc.adjust_f0_semitones(shifted_f0_alt[F0_alt > 1], args.semi_tone_shift)
+
+            cond, _, _, _, _ = model.length_regulator(
+                S_alt, ylens=target_lengths, n_quantizers=3, f0=shifted_f0_alt
+            )
+
+            processed_frames = 0
+            generated_wave_chunks = []
+            previous_chunk = None
+            while processed_frames < cond.size(1):
+                chunk_cond = cond[:, processed_frames : processed_frames + max_source_window]
+                is_last_chunk = processed_frames + max_source_window >= cond.size(1)
+                cat_condition = torch.cat([prompt_condition, chunk_cond], dim=1)
+                with torch.autocast(device_type=device.type, dtype=torch.float16 if args.fp16 else torch.float32):
+                    vc_target = model.cfm.inference(
+                        cat_condition,
+                        torch.LongTensor([cat_condition.size(1)]).to(mel2.device),
+                        mel2,
+                        style2,
+                        None,
+                        args.diffusion_steps,
+                        inference_cfg_rate=args.cfg_rate,
+                    )
+                    vc_target = vc_target[:, :, mel2.size(-1) :]
+                vc_wave = vocoder_fn(vc_target.float()).squeeze()
+                if vc_wave.ndim == 0:
+                    vc_wave = vc_wave.unsqueeze(0)
+                vc_wave = vc_wave[None, :]
+                if processed_frames == 0:
+                    if is_last_chunk:
+                        generated_wave_chunks.append(vc_wave[0].cpu().numpy())
+                        break
+                    generated_wave_chunks.append(vc_wave[0, :-overlap_wave_len].cpu().numpy())
+                    previous_chunk = vc_wave[0, -overlap_wave_len:]
+                    processed_frames += vc_target.size(2) - overlap_frame_len
+                elif is_last_chunk:
+                    generated_wave_chunks.append(
+                        svc.crossfade(previous_chunk.cpu().numpy(), vc_wave[0].cpu().numpy(), overlap_wave_len)
+                    )
+                    break
+                else:
+                    generated_wave_chunks.append(
+                        svc.crossfade(
+                            previous_chunk.cpu().numpy(),
+                            vc_wave[0, :-overlap_wave_len].cpu().numpy(),
+                            overlap_wave_len,
+                        )
+                    )
+                    previous_chunk = vc_wave[0, -overlap_wave_len:]
+                    processed_frames += vc_target.size(2) - overlap_frame_len
+
+            out_np = np.concatenate(generated_wave_chunks).astype(np.float32)
+            sf.write(dst_path, out_np, sr)
+            print(f"[Seed-VC] ({idx}/{len(pairs)}) Đã đồng nhất {label} trong {time.time() - ts:.1f}s", flush=True)
+
+    del model, vocoder_fn, campplus_model
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+
+def ensure_seedvc_ready(log_list: List[str]) -> Path:
+    """Đảm bảo /content/seed-vc, thư viện nhẹ và bản vá Colab Python 3.13 / huggingface_hub >= 1.0 đã sẵn sàng."""
+    if not (SEEDVC_DIR / "inference.py").is_file():
+        log_list.append("⬇️ Đang tải Seed-VC (Plachtaa/seed-vc) lần đầu để đồng nhất giọng...")
+        r = subprocess.run(
+            ["git", "clone", "--depth", "1", "https://github.com/Plachtaa/seed-vc.git", str(SEEDVC_DIR)],
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        if r.returncode != 0:
+            raise RuntimeError(f"Không clone được seed-vc: {r.stderr[-400:]}")
+
+    # Kiểm tra các thư viện nhẹ cần cho inference.py (không cài đè torch!)
+    need_pkgs = []
+    for mod, pkg in (
+        ("munch", "munch"),
+        ("einops", "einops"),
+        ("librosa", "librosa"),
+        ("hydra", "hydra-core"),
+        ("scipy", "scipy"),
+        ("accelerate", "accelerate"),
+    ):
+        chk = subprocess.run(["python3", "-c", f"import {mod}"], capture_output=True)
+        if chk.returncode != 0:
+            need_pkgs.append(pkg)
+    if need_pkgs:
+        log_list.append(f"📦 Đang cài thư viện nhẹ cho Seed-VC ({', '.join(need_pkgs)})...")
+        r_pip = subprocess.run(
+            ["pip", "install", "-q", "--progress-bar", "off", *need_pkgs],
+            capture_output=True,
+            text=True,
+            timeout=240,
+        )
+        if r_pip.returncode != 0:
+            raise RuntimeError(f"Cài thư viện Seed-VC thất bại: {r_pip.stderr[-400:]}")
+
+    # Vá BigVGAN._from_pretrained cho huggingface_hub >= 1.0
+    bigvgan_py = SEEDVC_DIR / "modules" / "bigvgan" / "bigvgan.py"
+    if bigvgan_py.is_file():
+        txt = bigvgan_py.read_text(encoding="utf-8")
+        patched = txt.replace(
+            "proxies: Optional[Dict],", "proxies: Optional[Dict] = None,"
+        ).replace(
+            "resume_download: bool,", "resume_download: bool = False,"
+        )
+        if patched != txt:
+            bigvgan_py.write_text(patched, encoding="utf-8")
+            log_list.append("🩹 Đã vá BigVGAN cho huggingface_hub mới")
+
+    SEEDVC_BATCH_SCRIPT.write_text(SEEDVC_BATCH_CODE, encoding="utf-8")
+    return SEEDVC_BATCH_SCRIPT
+
+
+def extract_clean_voice_ref(src_wav: Path, dst_wav: Path, max_sec: float = 15.0) -> Path:
+    """Trích 15 giây vocal hát rõ nhất (bỏ khoảng lặng intro) làm giọng mẫu siêu sạch cho Seed-VC."""
+    try:
+        import numpy as np
+        import soundfile as sf
+
+        data, sr = sf.read(str(src_wav), always_2d=True)
+        mono = data.mean(axis=1).astype(np.float32)
+        if len(mono) < sr:
+            shutil.copy2(src_wav, dst_wav)
+            return dst_wav
+
+        hop = max(1, int(0.05 * sr))
+        n_frames = len(mono) // hop
+        frames = mono[: n_frames * hop].reshape(n_frames, hop)
+        rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
+        peak = float(np.percentile(rms, 98))
+        thresh = max(1e-4, peak * (10.0 ** (-26.0 / 20.0)))
+
+        # Tìm cửa sổ 15s liên tục có nhiều giọng hát nhất (tự bỏ qua đoạn intro không lời!)
+        win_frames = min(n_frames, max(1, int(max_sec / 0.05)))
+        active = (rms >= thresh).astype(np.float32)
+        if n_frames > win_frames:
+            csum = np.concatenate([[0.0], np.cumsum(active)])
+            scores = csum[win_frames:] - csum[:-win_frames]
+            best_i = int(np.argmax(scores))
+            seg_audio = mono[best_i * hop : (best_i + win_frames) * hop]
+        else:
+            seg_audio = mono
+
+        # Chuẩn hóa nhẹ biên độ & xuất 44.1kHz mono qua ffmpeg
+        tmp_raw = dst_wav.with_suffix(".raw.wav")
+        sf.write(str(tmp_raw), seg_audio, sr)
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", str(tmp_raw), "-ar", "44100", "-ac", "1", str(dst_wav)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+        )
+        tmp_raw.unlink(missing_ok=True)
+        return dst_wav
+    except Exception:
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", str(src_wav), "-t", str(max_sec), "-ar", "44100", "-ac", "1", str(dst_wav)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return dst_wav if dst_wav.is_file() else src_wav
+
+
+def measure_active_vocal_end(wav_path: Path, tail_pad: float = 0.45) -> float:
+    """Đo mốc kết thúc thực tế của câu hát cuối cùng (+đệm ngân tự nhiên), bỏ khoảng lặng thừa cuối file."""
+    try:
+        import numpy as np
+        import soundfile as sf
+
+        data, sr = sf.read(str(wav_path), always_2d=True)
+        mono = data.mean(axis=1).astype(np.float32)
+        total = float(len(mono)) / float(sr) if sr > 0 else 0.0
+        if len(mono) < sr:
+            return total
+        hop = max(1, int(0.02 * sr))
+        n_frames = len(mono) // hop
+        frames = mono[: n_frames * hop].reshape(n_frames, hop)
+        rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
+        peak = float(np.percentile(rms, 98))
+        thresh = max(1e-4, peak * (10.0 ** (-38.0 / 20.0)))
+        idx = np.where(rms >= thresh)[0]
+        if len(idx) == 0:
+            return total
+        last_sec = float((int(idx[-1]) + 1) * hop) / float(sr)
+        return round(min(total, last_sec + tail_pad), 3)
+    except Exception:
+        return probe_audio_duration(wav_path)
+
+
+async def run_seedvc_batch(
+    *,
+    pairs: List[Dict[str, str]],
+    ref_wav: Path,
+    work_dir: Path,
+    steps: int,
+    cfg_rate: float,
+    semi_tone_shift: int,
+    job: Dict[str, Any],
+) -> None:
+    batch_script = await asyncio.to_thread(ensure_seedvc_ready, job["logs"])
+    clean_ref = work_dir / "seedvc_ref_15s.wav"
+    await asyncio.to_thread(extract_clean_voice_ref, ref_wav, clean_ref, 15.0)
+    pairs_json = work_dir / "seedvc_pairs.json"
+    pairs_json.write_text(json.dumps(pairs, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    env = os.environ.copy()
+    env["PYTHONUNBUFFERED"] = "1"
+    env["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
+
+    cmd = [
+        "python3",
+        str(batch_script),
+        "--seedvc-dir",
+        str(SEEDVC_DIR),
+        "--target",
+        str(clean_ref),
+        "--pairs-json",
+        str(pairs_json),
+        "--diffusion-steps",
+        str(steps),
+        "--cfg-rate",
+        str(cfg_rate),
+        "--semi-tone-shift",
+        str(semi_tone_shift),
+    ]
+    job["logs"].append(
+        f"🎙️ [{time.strftime('%H:%M:%S')}] Seed-VC đồng nhất {len(pairs)} đoạn (steps={steps}, cfg={cfg_rate}, shift={semi_tone_shift:+d}st)..."
+    )
+
+    def _cb(line: str):
+        m = re.search(r"\((\d+)/(\d+)\)", line)
+        if m:
+            cur, tot = int(m.group(1)), max(1, int(m.group(2)))
+            job["progress"] = min(82, 42 + int(40 * cur / tot))
+
+    rc, tail = await run_subprocess_streaming(cmd, cwd=SEEDVC_DIR, env=env, log_list=job["logs"], progress_cb=_cb)
+    if rc != 0:
+        raise RuntimeError(f"Seed-VC đồng nhất giọng lỗi (code {rc}):\n{tail[-1200:]}")
+    free_memory()
+
+
 async def run_assemble_segments_job(job_id: str, params: Dict[str, Any]) -> None:
     job = JOBS[job_id]
     started = time.time()
@@ -1806,8 +2181,9 @@ async def run_assemble_segments_job(job_id: str, params: Dict[str, Any]) -> None
 
     try:
         proj = load_seg_project(pid)
+        all_segs = proj.get("segments", [])
         done_segs = [
-            s for s in proj["segments"]
+            s for s in all_segs
             if s.get("status") == "done" and (proj_dir / f"seg_{s['idx']:02d}_gen.wav").is_file()
         ]
         if not done_segs:
@@ -1816,17 +2192,27 @@ async def run_assemble_segments_job(job_id: str, params: Dict[str, Any]) -> None
         asm_mode = str(params.get("assemble_mode", "original_beat"))
         vocal_db = float(params.get("vocal_db", 1.5))
         beat_db = float(params.get("beat_db", -1.5))
-        beat_wav = proj_dir / "beat.wav"
+        seedvc_ref = str(params.get("seedvc_ref", "off")).strip()
+        seedvc_custom_ref = str(params.get("seedvc_custom_ref", "")).strip()
+        seedvc_steps = max(15, min(60, int(params.get("seedvc_steps", 35))))
+        seedvc_cfg = max(0.0, min(1.0, float(params.get("seedvc_cfg", 0.7))))
+        seedvc_shift = max(-12, min(12, int(params.get("seedvc_shift", 0))))
+        use_seedvc = seedvc_ref != "off"
 
+        beat_wav = proj_dir / "beat.wav"
+        beat_dur = probe_audio_duration(beat_wav) or float(proj.get("duration") or 0.0)
         out_wav = out_dir / "cover_48k.wav"
         out_mp3 = out_dir / "cover_320k.mp3"
 
-        if asm_mode == "original_beat":
-            # 1. Tách vocal sạch từ tất cả các đoạn V1 Flash bằng 1 lệnh Demucs duy nhất
-            job["stage"] = f"1/2 Tách Vocal tiếng Việt từ {len(done_segs)} đoạn bằng Demucs..."
-            job["progress"] = 25
+        need_demucs = (asm_mode == "original_beat") or use_seedvc
+        sep_dir = out_dir / "demucs_segs"
+        seg_vocals: Dict[int, Path] = {}
+        seg_beats: Dict[int, Path] = {}
+
+        if need_demucs:
+            job["stage"] = f"1/3 Tách Vocal sạch từ {len(done_segs)} đoạn bằng Demucs..."
+            job["progress"] = 20
             seg_wavs = [str(proj_dir / f"seg_{s['idx']:02d}_gen.wav") for s in done_segs]
-            sep_dir = out_dir / "demucs_segs"
             job["logs"].append(f"▶️ [{time.strftime('%H:%M:%S')}] Tách Vocal sạch từ {len(done_segs)} đoạn V1 Flash...")
             p1 = await asyncio.create_subprocess_exec(
                 "python3", "-m", "demucs.separate",
@@ -1837,30 +2223,109 @@ async def run_assemble_segments_job(job_id: str, params: Dict[str, Any]) -> None
             out1, _ = await p1.communicate()
             if p1.returncode != 0:
                 raise RuntimeError(f"Demucs tách vocal đoạn lỗi:\n{(out1 or b'').decode('utf-8', 'replace')[-900:]}")
+            for s in done_segs:
+                stem_name = f"seg_{s['idx']:02d}_gen"
+                v_w = sep_dir / "htdemucs" / stem_name / "vocals.wav"
+                b_w = sep_dir / "htdemucs" / stem_name / "no_vocals.wav"
+                if not v_w.is_file():
+                    raise RuntimeError(f"Không tìm thấy vocals.wav của Đoạn {s['idx']}.")
+                seg_vocals[s["idx"]] = v_w
+                if b_w.is_file():
+                    seg_beats[s["idx"]] = b_w
+            free_memory()
 
-            # 2. Đặt từng vocal đúng mốc timestamp [start, end] lên Beat gốc 100% bằng ffmpeg
-            job["stage"] = "2/2 Ghép các đoạn Vocal vào Beat gốc 100% + Master Studio..."
-            job["progress"] = 70
+        # Bước tùy chọn: Đồng nhất toàn bộ giọng hát các đoạn về 1 ca sĩ duy nhất bằng Seed-VC
+        vc_label = ""
+        if use_seedvc:
+            ref_path: Optional[Path] = None
+            if seedvc_ref == "orig_singer":
+                cand = proj_dir / "vocals.wav"
+                if not cand.is_file():
+                    raise RuntimeError("Không tìm thấy vocals.wav của ca sĩ bài gốc để làm mẫu giọng.")
+                ref_path = cand
+                vc_label = "Seed-VC giọng gốc"
+            elif seedvc_ref.startswith("seg:"):
+                ref_idx = int(seedvc_ref.split(":", 1)[1])
+                ref_path = seg_vocals.get(ref_idx)
+                if not ref_path or not ref_path.is_file():
+                    raise RuntimeError(f"Đoạn {ref_idx} chưa có vocal để làm giọng mẫu!")
+                vc_label = f"Seed-VC giọng Đoạn {ref_idx}"
+            elif seedvc_ref == "custom":
+                cand = Path(seedvc_custom_ref)
+                if not seedvc_custom_ref or not cand.is_file():
+                    raise RuntimeError("Hãy tải lên file giọng mẫu trước khi chọn chế độ giọng mẫu riêng!")
+                ref_path = cand
+                vc_label = "Seed-VC giọng riêng"
+
+            if ref_path is not None:
+                job["stage"] = f"2/3 Seed-VC đang đồng nhất giọng hát {len(done_segs)} đoạn..."
+                job["progress"] = 40
+                vc_dir = out_dir / "seedvc_segs"
+                vc_dir.mkdir(parents=True, exist_ok=True)
+                pairs = []
+                for s in done_segs:
+                    dst_v = vc_dir / f"seg_{s['idx']:02d}_vc.wav"
+                    pairs.append(
+                        {
+                            "src": str(seg_vocals[s["idx"]]),
+                            "dst": str(dst_v),
+                            "label": f"Đoạn {s['idx']}",
+                        }
+                    )
+                await run_seedvc_batch(
+                    pairs=pairs,
+                    ref_wav=ref_path,
+                    work_dir=vc_dir,
+                    steps=seedvc_steps,
+                    cfg_rate=seedvc_cfg,
+                    semi_tone_shift=seedvc_shift,
+                    job=job,
+                )
+                for s in done_segs:
+                    dst_v = vc_dir / f"seg_{s['idx']:02d}_vc.wav"
+                    if dst_v.is_file():
+                        seg_vocals[s["idx"]] = dst_v
+                job["logs"].append(f"✅ Đã đồng nhất xong 1 màu giọng ({vc_label}) cho cả {len(done_segs)} đoạn!")
+
+        if asm_mode == "original_beat":
+            # Đặt từng vocal đúng mốc timestamp lên Beat gốc 100% — KHÔNG cắt mất chữ cuối!
+            job["stage"] = "3/3 Ghép Vocal vào Beat gốc 100% (chống cắt chữ cuối) + Master Studio..."
+            job["progress"] = 84
             cmd = ["ffmpeg", "-y", "-i", str(beat_wav)]
             fc_parts = [f"[0:a]aformat=sample_rates=48000:channel_layouts=stereo,volume={beat_db}dB[beat]"]
             v_labels = []
+            # Map idx -> start của đoạn kế tiếp để cho phép đuôi chữ cuối ngân tự nhiên vào khoảng nghỉ
+            next_start_map: Dict[int, float] = {}
+            for k, seg_item in enumerate(all_segs):
+                if k + 1 < len(all_segs):
+                    next_start_map[seg_item["idx"]] = float(all_segs[k + 1]["start"])
+
             for i, s in enumerate(done_segs):
-                stem_name = f"seg_{s['idx']:02d}_gen"
-                v_wav = sep_dir / "htdemucs" / stem_name / "vocals.wav"
-                if not v_wav.is_file():
-                    raise RuntimeError(f"Không tìm thấy vocals.wav của Đoạn {s['idx']}.")
+                v_wav = seg_vocals[s["idx"]]
                 cmd += ["-i", str(v_wav)]
                 in_idx = i + 1
-                gen_d = probe_audio_duration(v_wav) or s["duration"]
+                cur_start = float(s["start"])
                 orig_d = max(1.0, float(s["duration"]))
-                ratio = gen_d / orig_d
+                # Khung trống tối đa an toàn đến ngay trước đoạn kế tiếp (không cắt ngang chữ cuối!)
+                nxt_st = next_start_map.get(s["idx"])
+                if nxt_st is not None and nxt_st > cur_start + orig_d:
+                    slot_max_d = min(orig_d + 3.0, nxt_st - cur_start - 0.12)
+                else:
+                    slot_max_d = min(orig_d + 3.0, max(orig_d, beat_dur - cur_start)) if beat_dur > cur_start else orig_d + 2.5
+
+                active_end = await asyncio.to_thread(measure_active_vocal_end, v_wav, 0.45)
                 flt = ["aformat=sample_rates=48000:channel_layouts=stereo"]
-                # Chỉnh nhịp nhẹ (tối đa ±12%) để khớp khít khoảng [start, end] mà không méo giọng
-                if 0.88 <= ratio <= 1.12 and abs(ratio - 1.0) > 0.015:
-                    flt.append(f"atempo={ratio:.4f}")
-                flt.append(f"atrim=0:{orig_d:.3f}")
-                flt.append(f"afade=t=in:st=0:d=0.04,afade=t=out:st={max(0.0, orig_d - 0.08):.3f}:d=0.08")
-                delay_ms = max(0, int(round(float(s["start"]) * 1000.0)))
+                if active_end > slot_max_d + 0.05:
+                    # Chỉ nén nhẹ tối đa 1.12x nếu câu hát thực sự vượt quá khung trống đến đoạn sau
+                    ratio = min(1.12, active_end / max(1.0, slot_max_d))
+                    if ratio > 1.015:
+                        flt.append(f"atempo={ratio:.4f}")
+                    trim_d = slot_max_d
+                else:
+                    trim_d = max(0.5, active_end)
+                flt.append(f"atrim=0:{trim_d:.3f}")
+                flt.append(f"afade=t=in:st=0:d=0.04,afade=t=out:st={max(0.0, trim_d - 0.08):.3f}:d=0.08")
+                delay_ms = max(0, int(round(cur_start * 1000.0)))
                 if delay_ms > 0:
                     flt.append(f"adelay={delay_ms}|{delay_ms}")
                 lbl = f"v{i}"
@@ -1884,24 +2349,47 @@ async def run_assemble_segments_job(job_id: str, params: Dict[str, Any]) -> None
             )
             cmd += ["-filter_complex", ";".join(fc_parts), "-map", "[out]", str(out_wav)]
             proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            shutil.rmtree(sep_dir, ignore_errors=True)
             if proc.returncode != 0:
                 raise RuntimeError(f"ffmpeg ghép Beat gốc lỗi:\n{proc.stdout.decode('utf-8', 'replace')[-900:]}")
         else:
-            # Ghép liền bản phối mới của V1 Flash bằng crossfade 350ms
-            job["stage"] = f"Đang nối mượt {len(done_segs)} đoạn phối mới của V1 Flash..."
-            job["progress"] = 55
-            cmd = ["ffmpeg", "-y"]
-            for s in done_segs:
-                cmd += ["-i", str(proj_dir / f"seg_{s['idx']:02d}_gen.wav")]
-            if len(done_segs) == 1:
-                shutil.copy2(proj_dir / f"seg_{done_segs[0]['idx']:02d}_gen.wav", out_wav)
+            # Ghép liền bản phối mới của V1 Flash (nếu có Seed-VC thì trộn lại vocal đã đồng nhất vào nhạc nền của từng đoạn)
+            job["stage"] = f"3/3 Đang nối mượt {len(done_segs)} đoạn phối mới của V1 Flash..."
+            job["progress"] = 84
+            mix_inputs: List[Path] = []
+            if use_seedvc:
+                remixed_dir = out_dir / "remixed_segs"
+                remixed_dir.mkdir(parents=True, exist_ok=True)
+                for s in done_segs:
+                    v_w = seg_vocals[s["idx"]]
+                    b_w = seg_beats.get(s["idx"])
+                    dst_m = remixed_dir / f"seg_{s['idx']:02d}_mix.wav"
+                    if b_w and b_w.is_file():
+                        fc_m = (
+                            f"[0:a]aformat=sample_rates=48000:channel_layouts=stereo,volume={beat_db}dB[b];"
+                            f"[1:a]aformat=sample_rates=48000:channel_layouts=stereo,volume={vocal_db}dB[v];"
+                            "[b][v]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95[out]"
+                        )
+                        subprocess.run(
+                            ["ffmpeg", "-y", "-i", str(b_w), "-i", str(v_w), "-filter_complex", fc_m, "-map", "[out]", str(dst_m)],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+                        )
+                        mix_inputs.append(dst_m)
+                    else:
+                        mix_inputs.append(v_w)
             else:
+                mix_inputs = [proj_dir / f"seg_{s['idx']:02d}_gen.wav" for s in done_segs]
+
+            if len(mix_inputs) == 1:
+                shutil.copy2(mix_inputs[0], out_wav)
+            else:
+                cmd = ["ffmpeg", "-y"]
+                for p_in in mix_inputs:
+                    cmd += ["-i", str(p_in)]
                 fc_parts = []
                 cur = "[0:a]"
-                for i in range(1, len(done_segs)):
+                for i in range(1, len(mix_inputs)):
                     nxt = f"[{i}:a]"
-                    out_lbl = "[out]" if i == len(done_segs) - 1 else f"[m{i}]"
+                    out_lbl = "[out]" if i == len(mix_inputs) - 1 else f"[m{i}]"
                     fc_parts.append(f"{cur}{nxt}acrossfade=d=0.35:c1=tri:c2=tri{out_lbl}")
                     cur = out_lbl
                 cmd += ["-filter_complex", ";".join(fc_parts), "-map", "[out]", str(out_wav)]
@@ -1909,11 +2397,17 @@ async def run_assemble_segments_job(job_id: str, params: Dict[str, Any]) -> None
                 if proc.returncode != 0:
                     raise RuntimeError(f"ffmpeg nối đoạn lỗi:\n{proc.stdout.decode('utf-8', 'replace')[-900:]}")
 
+        shutil.rmtree(sep_dir, ignore_errors=True)
+        shutil.rmtree(out_dir / "seedvc_segs", ignore_errors=True)
+        shutil.rmtree(out_dir / "remixed_segs", ignore_errors=True)
+
         await asyncio.to_thread(convert_wav_to_mp3, out_wav, out_mp3)
         out_dur = probe_audio_duration(out_mp3)
         elapsed = round(time.time() - started, 1)
 
         mode_lbl = "Beat gốc 100%" if asm_mode == "original_beat" else "Phối mới V1 Flash"
+        if vc_label:
+            mode_lbl += f" + {vc_label}"
         entry = {
             "id": job_id,
             "kind": "cover",
@@ -2054,21 +2548,37 @@ async def api_segments_assemble(
     assemble_mode: str = Form("original_beat"),
     vocal_db: float = Form(1.5),
     beat_db: float = Form(-1.5),
+    seedvc_ref: str = Form("orig_singer"),
+    seedvc_custom_ref: str = Form(""),
+    seedvc_steps: int = Form(35),
+    seedvc_cfg: float = Form(0.7),
+    seedvc_shift: int = Form(0),
 ) -> JSONResponse:
     job_id = f"{time.strftime('%H%M%S')}_{uuid.uuid4().hex[:6]}"
+    vc_note = "không đổi giọng" if seedvc_ref == "off" else f"đồng nhất giọng Seed-VC ({seedvc_ref})"
     JOBS[job_id] = {
         "id": job_id,
         "status": "running",
         "stage": "Đang chuẩn bị ghép các đoạn...",
         "progress": 5,
-        "logs": [f"[{time.strftime('%H:%M:%S')}] Bắt đầu ghép bài hoàn chỉnh ({assemble_mode})..."],
+        "logs": [f"[{time.strftime('%H:%M:%S')}] Bắt đầu ghép bài hoàn chỉnh ({assemble_mode} · {vc_note})..."],
         "result": None,
         "error": None,
     }
     asyncio.create_task(
         run_assemble_segments_job(
             job_id,
-            {"project_id": project_id, "assemble_mode": assemble_mode, "vocal_db": vocal_db, "beat_db": beat_db},
+            {
+                "project_id": project_id,
+                "assemble_mode": assemble_mode,
+                "vocal_db": vocal_db,
+                "beat_db": beat_db,
+                "seedvc_ref": seedvc_ref,
+                "seedvc_custom_ref": seedvc_custom_ref,
+                "seedvc_steps": seedvc_steps,
+                "seedvc_cfg": seedvc_cfg,
+                "seedvc_shift": seedvc_shift,
+            },
         )
     )
     return JSONResponse({"ok": True, "job_id": job_id})
