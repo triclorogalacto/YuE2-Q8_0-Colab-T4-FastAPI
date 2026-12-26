@@ -341,53 +341,105 @@ def main():
             try:
                 root = Path(req["out"]).resolve()
                 root.mkdir(parents=True, exist_ok=True)
-                score_path = req.get("score_path")
-                score_text = Path(score_path).read_text(encoding="utf-8") if (score_path and Path(score_path).is_file()) else None
-                dur = req.get("duration")
-                max_dur = req.get("max_duration")
-                if max_dur is None and dur is not None and float(dur) > 0:
-                    max_dur = min(600.0, float(dur) + 2.0)
+                encoded_npz = req.get("encoded_npz")
+                if encoded_npz and Path(encoded_npz).is_file():
+                    import numpy as np
+                    from acemusic.cover.encoded import describe as describe_encoded, encoded_state
+                    from acemusic.session import SOURCE_FILE
 
-                opt_dict = dict(
-                    caption=req["caption"],
-                    lyrics=req.get("lyrics", ""),
-                    seed=req.get("seed"),
-                    duration=dur,
-                    max_duration=max_dur,
-                    abc=bool(req.get("abc", False)),
-                    music=True,
-                    score=score_text,
-                    language=req.get("language") or "vi",
-                    steps=int(req.get("steps", 32)),
-                    sampler=req.get("sampler", "ab3"),
-                    cfg_scale=1.0,
-                    fixed_window=True,
-                    streaming=True,
-                    hissyfilter=float(req.get("hissyfilter", 1.0)),
-                    score_semitones=int(req.get("score_semitones", 0)),
-                    score_octaves=int(req.get("score_octaves", 0)),
-                    sampling=req.get("sampling"),
-                )
-                if req.get("lock_caption", True):
-                    opt_dict["plan_caption"] = req["caption"]
-                    opt_dict["plan_caption_prompt"] = True
+                    with np.load(encoded_npz, allow_pickle=False) as enc:
+                        enc_tokens = enc["tokens"]
+                        enc_first = int(enc["first"])
+                        enc_latent = enc["latent"]
 
-                options = validate_options(opt_dict)
-                session = Session(root, options)
-                ms = options["sampling"]["music"]
-                log.info(
-                    "session {} | lang={} | sampler={} steps={} | hissyfilter={} | music(T={} k={} p={} pen={}/w{})",
-                    session.id,
-                    options.get("language"),
-                    options.get("sampler"),
-                    options.get("steps"),
-                    options.get("hissyfilter", 0.0),
-                    ms["temperature"],
-                    ms["top_k"],
-                    ms["top_p"],
-                    ms["penalty"],
-                    ms["window"],
-                )
+                    opt_dict = dict(
+                        caption=req["caption"],
+                        lyrics=req.get("lyrics", ""),
+                        seed=req.get("seed"),
+                        duration=None,
+                        max_duration=None,
+                        abc=False,
+                        music=True,
+                        score=None,
+                        language=req.get("language") or "vi",
+                        steps=int(req.get("steps", 32)),
+                        sampler=req.get("sampler", "ab3"),
+                        cfg_scale=1.0,
+                        fixed_window=True,
+                        streaming=True,
+                        hissyfilter=float(req.get("hissyfilter", 1.0)),
+                    )
+                    options = validate_options(opt_dict)
+                    session = Session(root, options)
+                    state = encoded_state(enc_tokens, enc_first)
+                    state = describe_encoded(state, {"caption": req["caption"], "lyrics": req.get("lyrics", "")})
+                    lang = req.get("language") or "vi"
+                    state["condition"]["vocal_language"] = lang
+                    state["metadata"]["language"] = lang
+                    v_str = req.get("variation_strength")
+                    if v_str is not None and 0.0 < float(v_str) < 1.0:
+                        np.save(session.directory / SOURCE_FILE, enc_latent, allow_pickle=False)
+                        state["variation_strength"] = float(v_str)
+                    session.state = state
+                    log.info(
+                        "session {} [AUDIO RERENDER] | {} tokens ({:.1f}s) | lang={} | sampler={} steps={} | strength={} | hissyfilter={}",
+                        session.id,
+                        len(state["music_tokens"]),
+                        len(state["music_tokens"]) / 25.0,
+                        lang,
+                        options.get("sampler"),
+                        options.get("steps"),
+                        v_str if v_str is not None else 1.0,
+                        options.get("hissyfilter", 0.0),
+                    )
+                else:
+                    score_path = req.get("score_path")
+                    score_text = Path(score_path).read_text(encoding="utf-8") if (score_path and Path(score_path).is_file()) else None
+                    dur = req.get("duration")
+                    max_dur = req.get("max_duration")
+                    if max_dur is None and dur is not None and float(dur) > 0:
+                        max_dur = min(600.0, float(dur) + 2.0)
+
+                    opt_dict = dict(
+                        caption=req["caption"],
+                        lyrics=req.get("lyrics", ""),
+                        seed=req.get("seed"),
+                        duration=dur,
+                        max_duration=max_dur,
+                        abc=bool(req.get("abc", False)),
+                        music=True,
+                        score=score_text,
+                        language=req.get("language") or "vi",
+                        steps=int(req.get("steps", 32)),
+                        sampler=req.get("sampler", "ab3"),
+                        cfg_scale=1.0,
+                        fixed_window=True,
+                        streaming=True,
+                        hissyfilter=float(req.get("hissyfilter", 1.0)),
+                        score_semitones=int(req.get("score_semitones", 0)),
+                        score_octaves=int(req.get("score_octaves", 0)),
+                        sampling=req.get("sampling"),
+                    )
+                    if req.get("lock_caption", True):
+                        opt_dict["plan_caption"] = req["caption"]
+                        opt_dict["plan_caption_prompt"] = True
+
+                    options = validate_options(opt_dict)
+                    session = Session(root, options)
+                    ms = options["sampling"]["music"]
+                    log.info(
+                        "session {} | lang={} | sampler={} steps={} | hissyfilter={} | music(T={} k={} p={} pen={}/w{})",
+                        session.id,
+                        options.get("language"),
+                        options.get("sampler"),
+                        options.get("steps"),
+                        options.get("hissyfilter", 0.0),
+                        ms["temperature"],
+                        ms["top_k"],
+                        ms["top_p"],
+                        ms["penalty"],
+                        ms["window"],
+                    )
                 pipeline.run(session)
                 if session.status != "complete":
                     error = next((ev["message"] for ev in reversed(session.events) if ev["event"] == "error"), "")
@@ -592,6 +644,72 @@ def ensure_hissyfilter_installed(log_list: List[str]) -> bool:
     except Exception as e:
         log_list.append(f"⚠️ Không tải được Hissyfilter ({e}), chạy không lọc rè.")
     return False
+
+
+AUDIO_ENCODER_DIR = MODELS_DIR / "audio-encoder"
+AUDIO_ENCODER_ASSETS: List[Tuple[str, str, int]] = [
+    (
+        "ms2/ms2_latent_encoder.safetensors",
+        "https://huggingface.co/mcnameface/ACE-Music-v1-Flash-MS2-Latent-Encoder/resolve/5e03a95288047135273a99d13d5a33166d8d32f8/ms2_latent_encoder.safetensors",
+        100_000_000,
+    ),
+    (
+        "tokenizer/flash-audiotok-lm-lora.safetensors",
+        "https://huggingface.co/HoppouAI/ACE-Music-v1-Flash-LM-Audio-Tokenizer/resolve/4bf3f89aedf20ee4bda487e56814e7dfa730dc02/flash-audiotok-lm-lora.safetensors",
+        200_000_000,
+    ),
+    (
+        "tokenizer/flash-audiotok-lm-projector.safetensors",
+        "https://huggingface.co/HoppouAI/ACE-Music-v1-Flash-LM-Audio-Tokenizer/resolve/4bf3f89aedf20ee4bda487e56814e7dfa730dc02/flash-audiotok-lm-projector.safetensors",
+        20_000_000,
+    ),
+]
+
+
+def ensure_audio_encoder_ready(log_list: List[str]) -> Path:
+    """Đảm bảo repo Flash có song_encoder.py và tải sẵn 3 file Audio Encoder chính hãng (~448 MB, tải 1 lần duy nhất)."""
+    song_enc_py = REPO_DIR / "acemusic" / "backend" / "song_encoder.py"
+    if not song_enc_py.is_file():
+        log_list.append("🔄 Đang cập nhật repo ACE-Music-V1-Flash để bổ sung module song_encoder chính hãng...")
+        r = subprocess.run(
+            ["git", "-C", str(REPO_DIR), "pull", "--ff-only"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if r.returncode != 0:
+            # Nếu từng vá local file gây xung đột ff-only, reset nhẹ rồi vá lại T4
+            subprocess.run(["git", "-C", str(REPO_DIR), "fetch", "--depth", "1", "origin", "main"], capture_output=True, text=True, timeout=120)
+            subprocess.run(["git", "-C", str(REPO_DIR), "reset", "--hard", "origin/main"], capture_output=True, text=True, timeout=60)
+        ensure_t4_nanovllm_patched()
+        if not song_enc_py.is_file():
+            raise RuntimeError("Không tìm thấy acemusic/backend/song_encoder.py trong /content/ACE-Music-V1-Flash!")
+
+    missing = [
+        (rel, url, min_sz)
+        for rel, url, min_sz in AUDIO_ENCODER_ASSETS
+        if not ((AUDIO_ENCODER_DIR / rel).is_file() and (AUDIO_ENCODER_DIR / rel).stat().st_size >= min_sz)
+    ]
+    if missing:
+        log_list.append(
+            f"⬇️ Lần đầu bật Audio Encoder chính hãng: đang tải {len(missing)} file (~448 MB, chỉ tải 1 lần, các lần sau 0s)..."
+        )
+        for rel, url, min_sz in missing:
+            dst = AUDIO_ENCODER_DIR / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dst.with_suffix(".tmp")
+            r = subprocess.run(
+                ["curl", "-fsSL", "-o", str(tmp), url],
+                capture_output=True,
+                text=True,
+                timeout=300,
+            )
+            if r.returncode != 0 or not tmp.is_file() or tmp.stat().st_size < min_sz:
+                tmp.unlink(missing_ok=True)
+                raise RuntimeError(f"Tải {rel} thất bại (code {r.returncode}): {(r.stderr or '')[-300:]}")
+            shutil.move(str(tmp), str(dst))
+        log_list.append("✅ Đã tải xong Flash Audio Encoder (MS2 Latent Encoder + LM Audio Tokenizer)!")
+    return AUDIO_ENCODER_DIR
 
 
 def load_history() -> List[Dict[str, Any]]:
@@ -1255,6 +1373,84 @@ async def run_sheetsage2_transcribe(
     return abc_path, abc_text, sec
 
 
+async def run_flash_audio_encode(
+    audio_path: Path,
+    out_npz: Path,
+    caption: str,
+    job: Dict[str, Any],
+) -> Tuple[Path, float]:
+    """Mã hóa trực tiếp sóng âm gốc thành Flash latent + 25Hz music_tokens (MS2 Latent Encoder + LM Audio Tokenizer)."""
+    if out_npz.is_file() and out_npz.stat().st_size > 4096:
+        dur = probe_audio_duration(audio_path)
+        job["logs"].append(f"♻️ Dùng lại bản mã hóa Audio Encoder đã cache ({out_npz.name} · 0s chờ encode)!")
+        return out_npz, dur
+
+    if not ACEMUSIC_PYTHON.is_file():
+        raise RuntimeError(f"Chưa cài môi trường ACE Music V1 Flash tại {ACEMUSIC_PYTHON}.")
+    if not (MODELS_DIR / "lm" / "model.safetensors").is_file():
+        raise RuntimeError("Thiếu weights BF16 /content/acemusic_models/lm/model.safetensors cho Audio Tokenizer.")
+
+    enc_dir = await asyncio.to_thread(ensure_audio_encoder_ready, job["logs"])
+
+    # Trả 100% VRAM trước khi chạy song_encoder (MS2 + LM Audio Tokenizer đỉnh ~6 GB)
+    async with FLASH_DAEMON_LOCK:
+        await unload_flash_daemon(job["logs"])
+
+    out_npz.parent.mkdir(parents=True, exist_ok=True)
+    tmp_pcm = out_npz.with_suffix(".f32")
+    tmp_txt = out_npz.with_suffix(".text.json")
+    tmp_out = out_npz.with_suffix(".tmp.npz")
+    try:
+        # Chuyển nguồn âm thanh sang 48kHz stereo float32 raw PCM đúng chuẩn song_encoder.py
+        await asyncio.to_thread(
+            subprocess.run,
+            [
+                "ffmpeg", "-y", "-v", "error", "-i", str(audio_path),
+                "-ar", "48000", "-ac", "2", "-f", "f32le", str(tmp_pcm),
+            ],
+            check=True,
+        )
+        # Không đưa lời Việt vào bước encode để music_tokens giữ trọn giai điệu/nhịp gốc & tái dùng cho mọi lần sửa lời!
+        tmp_txt.write_text(
+            json.dumps({"caption": caption, "lyrics": ""}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        cmd = [
+            str(ACEMUSIC_PYTHON),
+            "-m", "acemusic.backend.song_encoder",
+            "--backend", "pytorch",
+            "--audio", str(tmp_pcm),
+            "--encoder", str(enc_dir),
+            "--decoder", str(MODELS_DIR / "decoder"),
+            "--lm", str(MODELS_DIR / "lm"),
+            "--text", str(tmp_txt),
+            "--out", str(tmp_out),
+        ]
+        env = os.environ.copy()
+        env["PYTHONUNBUFFERED"] = "1"
+        env["PYTHONPATH"] = str(REPO_DIR) + (":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        env["PYTORCH_ALLOC_CONF"] = "expandable_segments:True"
+
+        t0 = time.time()
+        job["logs"].append(
+            f"▶️ [{time.strftime('%H:%M:%S')}] Đang mã hóa sóng âm gốc qua Flash Audio Encoder (MS2 + LM Audio Tokenizer)..."
+        )
+        rc, tail = await run_subprocess_streaming(cmd, env=env, cwd=REPO_DIR, log_list=job["logs"])
+        if rc != 0 or not tmp_out.is_file():
+            raise RuntimeError(f"Flash Audio Encoder lỗi (code {rc}):\n{tail[-1400:]}")
+        shutil.move(str(tmp_out), str(out_npz))
+        dur = probe_audio_duration(audio_path)
+        job["logs"].append(
+            f"✅ Đã mã hóa xong sóng âm gốc trong {time.time() - t0:.1f}s ({dur:.1f}s audio · đã lưu cache) — xả VRAM!"
+        )
+        return out_npz, dur
+    finally:
+        tmp_pcm.unlink(missing_ok=True)
+        tmp_txt.unlink(missing_ok=True)
+        tmp_out.unlink(missing_ok=True)
+        free_memory()
+
+
 async def invoke_acemusic_generate(
     *,
     job_dir: Path,
@@ -1272,6 +1468,8 @@ async def invoke_acemusic_generate(
     lock_caption: bool,
     sampling_preset: str = "strict",
     grace_sec: float = 3.0,
+    encoded_npz: Optional[Path] = None,
+    variation_strength: Optional[float] = None,
     job: Dict[str, Any],
 ) -> Tuple[Path, Dict[str, Any]]:
     if not ACEMUSIC_PYTHON.is_file():
@@ -1284,6 +1482,7 @@ async def invoke_acemusic_generate(
         if await asyncio.to_thread(ensure_hissyfilter_installed, job["logs"]):
             eff_hissy = hissy_strength
 
+    is_rerender = encoded_npz is not None and encoded_npz.is_file()
     sp = SAMPLING_PRESETS.get(sampling_preset, SAMPLING_PRESETS["strict"])
     is_short = duration is not None and duration <= 120.0
     ctx_len = 8192 if is_short else 20480
@@ -1296,22 +1495,30 @@ async def invoke_acemusic_generate(
         "transformers_bf16": "Transformers BF16 (Chuẩn tham chiếu)",
     }
 
-    job["logs"].append(
-        f"🎯 Chế độ bám lời/nhịp: {sp['label']} "
-        f"(T={sp['music_temp']}, top_k={sp['music_top_k']}, top_p={sp['music_top_p']}, pen={sp['music_penalty']})"
-    )
-    if duration is not None and duration >= 2.0:
-        d_val = round(min(600.0, float(duration)), 1)
-        g_val = max(0.0, float(grace_sec))
-        max_d_val = round(min(600.0, d_val + g_val), 1)
-        max_toks = int(round(max_d_val * 25))
-        job["logs"].append(
-            f"🔒 Nhịp kế hoạch: {d_val:.1f}s · trần an toàn ngầm: {max_d_val:.1f}s "
-            f"(+{g_val:.1f}s chống cắt câu cuối + tự động cắt đuôi nếu LM lặp câu đầu · tối đa {max_toks} token)"
-        )
-    else:
+    if is_rerender:
         d_val = None
         max_d_val = None
+        job["logs"].append(
+            f"🎧 Chế độ #2 Audio Rerender chính hãng: DiT + Decoder render thẳng từ music_tokens sóng âm gốc "
+            f"(bỏ qua LM · strength={variation_strength if variation_strength is not None else 1.0})"
+        )
+    else:
+        job["logs"].append(
+            f"🎯 Chế độ bám lời/nhịp: {sp['label']} "
+            f"(T={sp['music_temp']}, top_k={sp['music_top_k']}, top_p={sp['music_top_p']}, pen={sp['music_penalty']})"
+        )
+        if duration is not None and duration >= 2.0:
+            d_val = round(min(600.0, float(duration)), 1)
+            g_val = max(0.0, float(grace_sec))
+            max_d_val = round(min(600.0, d_val + g_val), 1)
+            max_toks = int(round(max_d_val * 25))
+            job["logs"].append(
+                f"🔒 Nhịp kế hoạch: {d_val:.1f}s · trần an toàn ngầm: {max_d_val:.1f}s "
+                f"(+{g_val:.1f}s chống cắt câu cuối · tối đa {max_toks} token)"
+            )
+        else:
+            d_val = None
+            max_d_val = None
 
     def _progress_cb(line: str):
         lo = line.lower()
@@ -1324,23 +1531,28 @@ async def invoke_acemusic_generate(
         elif "music:" in lo or "stage music" in lo:
             job["stage"] = "AI đang sáng tác & hát giai điệu (T4 Tensor Core)..."
             job["progress"] = max(job["progress"], 62)
-        elif "releasing the language model" in lo or "window" in lo:
+        elif "releasing the language model" in lo or "window" in lo or "audio rerender" in lo:
             job["stage"] = f"Đang dựng âm thanh DiT ({dit_steps} bước) + Decoder 48kHz + Hissyfilter..."
             job["progress"] = max(job["progress"], 78)
         elif "saved " in lo and "music.wav" in lo:
             job["stage"] = "Đang hoàn tất file âm thanh 48kHz..."
             job["progress"] = max(job["progress"], 92)
 
-    # Xây chuỗi cấu hình thử: ưu tiên chế độ thường trú song song (staged=False) cho đoạn ngắn để 0s reload + nhanh gấp 3x
+    # Xây chuỗi cấu hình thử: với Audio Rerender luôn ưu tiên staged=True để DiT+Decoder có trọn 14.56GB VRAM (0 OOM cả bài dài!)
     attempts: List[Tuple[str, bool]] = []
-    if is_short:
-        attempts.append((lm_mode, False))
-    attempts.append((lm_mode, True))
-    if lm_mode.startswith("nanovllm"):
-        attempts.append(("transformers_fp16", True))
-        attempts.append(("transformers_bf16", True))
-    elif lm_mode == "transformers_fp16":
-        attempts.append(("transformers_bf16", True))
+    if is_rerender:
+        attempts.append((lm_mode, True))
+        if lm_mode != "transformers_fp16":
+            attempts.append(("transformers_fp16", True))
+    else:
+        if is_short:
+            attempts.append((lm_mode, False))
+        attempts.append((lm_mode, True))
+        if lm_mode.startswith("nanovllm"):
+            attempts.append(("transformers_fp16", True))
+            attempts.append(("transformers_bf16", True))
+        elif lm_mode == "transformers_fp16":
+            attempts.append(("transformers_bf16", True))
 
     runs_dir = job_dir / "flash_runs"
     runs_dir.mkdir(parents=True, exist_ok=True)
@@ -1354,6 +1566,8 @@ async def invoke_acemusic_generate(
         "seed": seed if (seed is not None and seed >= 0) else None,
         "abc": bool(use_abc and not (score_path is not None and score_path.is_file())),
         "score_path": str(score_path) if (score_path is not None and score_path.is_file()) else None,
+        "encoded_npz": str(encoded_npz) if is_rerender else None,
+        "variation_strength": variation_strength if is_rerender else None,
         "language": "vi",
         "steps": dit_steps,
         "sampler": sampler,
@@ -1465,15 +1679,27 @@ async def run_music_job(job_id: str, params: Dict[str, Any]) -> None:
             raise RuntimeError("Vui lòng nhập lời tiếng Việt!")
 
         score_path: Optional[Path] = None
+        encoded_npz: Optional[Path] = None
         abc_text = ""
         detected_dur = 0.0
         title = params.get("title") or ("Cover tiếng Việt" if mode == "cover" else "Bài hát mới (V1 Flash)")
-        melody_only = bool(params.get("melody_only", False))
+        cover_engine = str(params.get("cover_engine") or ("clean_abc_nochords" if params.get("melody_only") else "full_abc"))
+        melody_only = cover_engine == "clean_abc_nochords"
 
         if mode == "cover":
             reuse_id = (params.get("reuse_abc_id") or "").strip()
             custom_abc = (params.get("custom_abc") or "").strip()
-            if custom_abc:
+            if cover_engine == "audio_rerender":
+                src_str = (params.get("src_path") or "").strip()
+                if not src_str or not Path(src_str).is_file():
+                    raise RuntimeError("Chế độ #2 Audio Encoder + Rerender cần tải lên file bài hát gốc (MP3/WAV/M4A)!")
+                src_audio = Path(src_str)
+                cache_npz = UPLOAD_DIR / f"{src_audio.stem}_flash_encoded.npz"
+                job["stage"] = "1/3 Flash Audio Encoder đang mã hóa sóng âm gốc..."
+                job["progress"] = 12
+                encoded_npz, detected_dur = await run_flash_audio_encode(src_audio, cache_npz, caption, job)
+                job["progress"] = 40
+            elif custom_abc:
                 abc_text = custom_abc
                 detected_dur = float(params.get("source_duration") or 0.0)
                 job["logs"].append(f"🎼 Dùng bản nhạc ABC thủ công ({len(abc_text)} ký tự)!")
@@ -1512,24 +1738,35 @@ async def run_music_job(job_id: str, params: Dict[str, Any]) -> None:
             except Exception:
                 target_dur = detected_dur if detected_dur > 10 else None
 
-        # Xử lý thông minh bản nhạc ABC: chẩn đoán cấu trúc, cắt khớp thời lượng, tùy chọn bỏ hợp âm & tự thêm [Intro]
+        # Xử lý bản nhạc ABC theo chế độ Cover đã chọn
         add_intro = False
-        if mode == "cover" and abc_text:
-            proc_abc, abc_info = process_abc_for_cover(
-                abc_text,
-                strip_chords=melody_only,
-                strip_ins=melody_only,
-                target_duration=target_dur,
-                source_duration=detected_dur,
-                append_ending_rest=False,
-            )
+        if mode == "cover" and abc_text and cover_engine != "audio_rerender":
+            if cover_engine == "full_abc":
+                proc_abc, abc_info = process_abc_for_cover(
+                    abc_text,
+                    strip_chords=False,
+                    strip_ins=False,
+                    target_duration=target_dur,
+                    source_duration=detected_dur,
+                    append_ending_rest=False,
+                )
+            else:
+                proc_abc, abc_info = process_abc_for_cover(
+                    abc_text,
+                    strip_chords=(cover_engine == "clean_abc_nochords"),
+                    strip_ins=True,
+                    target_duration=target_dur,
+                    source_duration=detected_dur,
+                    append_ending_rest=False,
+                )
             score_path = job_dir / "score.abc"
             score_path.write_text(proc_abc, encoding="utf-8")
             abc_text = proc_abc
             if abc_info["leading_rest_bars"] >= 3:
                 add_intro = True
             notes_str = (
-                f"🎼 Phân tích ABC: Tone={abc_info['key'] or '?'} · BPM={abc_info['bpm']} · "
+                f"🎼 Phân tích ABC ({'Full ABC Chính hãng · giữ đủ V:Vocal + V:Ins + Hợp âm' if cover_engine == 'full_abc' else cover_engine}): "
+                f"Tone={abc_info['key'] or '?'} · BPM={abc_info['bpm']} · "
                 f"{abc_info['v1_bars']} ô nhịp vocal · Intro không lời={abc_info['intro_sec']}s ({abc_info['leading_rest_bars']} ô)"
             )
             if abc_info.get("trimmed_bars"):
@@ -1538,8 +1775,6 @@ async def run_music_job(job_id: str, params: Dict[str, Any]) -> None:
                 notes_str += " · đã xóa bè nhạc cụ V:Ins"
             if abc_info.get("chords_stripped"):
                 notes_str += " · bỏ hợp âm cứng để AI tuân style hơn"
-            if abc_info.get("ending_rest_added"):
-                notes_str += f" · +1 ô nghỉ kết ({abc_info['ending_rest_sec']}s giữ tiếng ngân & báo dừng hát)"
             job["logs"].append(notes_str)
             if add_intro:
                 job["logs"].append("💡 Tự động chèn thẻ [Intro] đầu lời để không hát đè lên đoạn nhạc dạo đầu!")
@@ -1554,10 +1789,14 @@ async def run_music_job(job_id: str, params: Dict[str, Any]) -> None:
             except Exception:
                 seed_val = None
 
-        job["stage"] = "2/3 ACE Music V1 Flash đang hát & phối khí 48kHz..."
+        job["stage"] = (
+            "2/3 Flash DiT đang Rerender từ sóng âm gốc 48kHz..."
+            if encoded_npz is not None
+            else "2/3 ACE Music V1 Flash đang hát & phối khí 48kHz..."
+        )
         job["progress"] = max(job["progress"], 42)
         job["logs"].append(
-            f"📝 Khóa ngôn ngữ: vi | Thời lượng: {f'{target_dur:.0f}s' if target_dur else 'AI tự tính theo lời'}"
+            f"📝 Khóa ngôn ngữ: vi | Chế độ: {cover_engine} | Thời lượng: {f'{target_dur:.0f}s' if target_dur else 'AI tự tính theo lời'}"
         )
 
         wav_src, meta = await invoke_acemusic_generate(
@@ -1568,13 +1807,15 @@ async def run_music_job(job_id: str, params: Dict[str, Any]) -> None:
             seed=seed_val,
             score_path=score_path,
             use_abc=bool(params.get("use_abc", True)),
-            lm_mode=str(params.get("lm_mode", "transformers_bf16")),
+            lm_mode=str(params.get("lm_mode", "nanovllm_16")),
             dit_steps=int(params.get("dit_steps", 32)),
             sampler=str(params.get("sampler", "ab3")),
             hissy_strength=float(params.get("hissyfilter", 1.0)),
             score_octaves=int(params.get("score_octaves", 0)),
-            lock_caption=True,
-            sampling_preset=str(params.get("sampling_preset", "strict")),
+            lock_caption=(cover_engine not in ("full_abc", "audio_rerender")),
+            sampling_preset=str(params.get("sampling_preset", "creative")),
+            encoded_npz=encoded_npz,
+            variation_strength=float(params.get("variation_strength", 1.0)) if encoded_npz is not None else None,
             job=job,
         )
 
@@ -1735,23 +1976,29 @@ async def api_generate(
     custom_abc: str = Form(""),
     source_duration: float = Form(0.0),
     melody_only: str = Form("false"),
+    cover_engine: str = Form(""),
+    variation_strength: float = Form(1.0),
     style_preset: str = Form("vi_ballad_male"),
     custom_prompt: str = Form(""),
     lyrics: str = Form(""),
     duration_choice: str = Form("auto"),
-    lm_mode: str = Form("transformers_bf16"),
+    lm_mode: str = Form("nanovllm_16"),
     dit_steps: int = Form(32),
     sampler: str = Form("ab3"),
     hissyfilter: float = Form(1.0),
     score_octaves: int = Form(0),
     seed_choice: str = Form("random"),
     use_abc: str = Form("true"),
-    sampling_preset: str = Form("strict"),
+    sampling_preset: str = Form("creative"),
 ) -> JSONResponse:
     if mode == "cover" and not src_path and not reuse_abc_id and not custom_abc.strip():
         raise HTTPException(status_code=400, detail="Vui lòng tải lên bài hát gốc hoặc chọn bản nhạc ABC đã lưu!")
     if not lyrics.strip():
         raise HTTPException(status_code=400, detail="Vui lòng nhập lời bài hát tiếng Việt!")
+
+    resolved_engine = cover_engine.strip()
+    if resolved_engine not in ("full_abc", "audio_rerender", "clean_abc_chords", "clean_abc_nochords"):
+        resolved_engine = "clean_abc_nochords" if melody_only.lower() == "true" else "full_abc"
 
     job_id = f"{time.strftime('%H%M%S')}_{uuid.uuid4().hex[:6]}"
     JOBS[job_id] = {
@@ -1770,7 +2017,9 @@ async def api_generate(
         "reuse_abc_id": reuse_abc_id.strip(),
         "custom_abc": custom_abc,
         "source_duration": source_duration,
-        "melody_only": melody_only.lower() == "true",
+        "melody_only": resolved_engine == "clean_abc_nochords",
+        "cover_engine": resolved_engine,
+        "variation_strength": max(0.3, min(1.0, float(variation_strength))),
         "style_preset": style_preset,
         "custom_prompt": custom_prompt,
         "lyrics": lyrics,
@@ -1782,7 +2031,7 @@ async def api_generate(
         "score_octaves": max(-1, min(1, int(score_octaves))),
         "seed_choice": seed_choice,
         "use_abc": use_abc.lower() == "true",
-        "sampling_preset": sampling_preset if sampling_preset in SAMPLING_PRESETS else "strict",
+        "sampling_preset": sampling_preset if sampling_preset in SAMPLING_PRESETS else "creative",
     }
     asyncio.create_task(run_music_job(job_id, params))
     return JSONResponse({"ok": True, "job_id": job_id})
@@ -2350,54 +2599,13 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
 
         seg_orig_wav = proj_dir / f"seg_{seg_idx:02d}_orig.wav"
         seg_raw_abc = proj_dir / f"seg_{seg_idx:02d}_raw.abc"
+        seg_encoded_npz = proj_dir / f"seg_{seg_idx:02d}_encoded.npz"
         seg_work_dir = proj_dir / f"seg_{seg_idx:02d}_work"
         seg_work_dir.mkdir(parents=True, exist_ok=True)
 
-        # 1. SheetSage2 chép giai điệu cho riêng đoạn 30-55s này (cache lại để tạo lại tốn 0s!)
-        if seg_raw_abc.is_file() and seg_raw_abc.stat().st_size > 20:
-            abc_raw = seg_raw_abc.read_text(encoding="utf-8")
-            job["logs"].append(f"♻️ Dùng lại bản nhạc ABC đã chép cho Đoạn {seg_idx} (0s chờ SheetSage2)!")
-            job["progress"] = 35
-        else:
-            job["stage"] = f"1/3 SheetSage2 chép giai điệu Đoạn {seg_idx} ({seg['duration']}s)..."
-            job["progress"] = 15
-            _, abc_raw, _ = await run_sheetsage2_transcribe(seg_orig_wav, seg_work_dir, False, job)
-            seg_raw_abc.write_text(abc_raw, encoding="utf-8")
-            seg["has_abc"] = True
-
-        # Xóa bè nhạc cụ V:Ins + Lọc nhạc cụ ở các ô thực sự im tiếng (bảo vệ 2 ô cuối & tiếng ngân!) + KHÔNG chèn ô nghỉ ép ngắt z8
-        strip_chords = bool(params.get("strip_chords", False))
+        cover_engine = str(params.get("cover_engine") or ("clean_abc_nochords" if params.get("strip_chords") else "full_abc"))
         seg_dur = float(seg["duration"])
-        raw_info = parse_abc_info(abc_raw)
-        vocals_wav = proj_dir / "vocals.wav"
-        vocal_active_bars = await asyncio.to_thread(
-            compute_vocal_active_bars,
-            vocals_wav,
-            float(seg["start"]),
-            seg_dur,
-            float(raw_info["sec_per_bar"]),
-            int(raw_info["v1_bars"]),
-        )
-        proc_abc, abc_info = process_abc_for_cover(
-            abc_raw,
-            strip_chords=strip_chords,
-            strip_ins=True,
-            vocal_active_bars=vocal_active_bars,
-            append_ending_rest=False,
-        )
-        score_path = seg_work_dir / "score.abc"
-        score_path.write_text(proc_abc, encoding="utf-8")
-        chord_note = "đã bỏ hợp âm" if strip_chords else "giữ hợp âm gốc neo nhịp"
-        extra_notes: List[str] = ["giữ trọn nốt ngân cuối đoạn"]
-        if abc_info.get("bleed_bars_cleaned", 0) > 0:
-            extra_notes.append(f"lọc {abc_info['bleed_bars_cleaned']} ô nhạc cụ im tiếng đầu/giữa (Demucs)")
-        extra_suffix = " · " + " · ".join(extra_notes)
-        job["logs"].append(
-            f"🎼 Đoạn {seg_idx} [{seg['time_label']} · {seg['duration']}s]: "
-            f"Tone={abc_info['key'] or '?'} · BPM={abc_info['bpm']} · xóa bè V:Ins · {chord_note}{extra_suffix}"
-        )
-
-        # Kiểm tra mật độ chữ tiếng Việt so với thời lượng đoạn để cảnh báo sớm nguy cơ bịa lời/nhòe chữ
+        caption = format_caption(params["style_preset"], params.get("custom_prompt", ""), is_vietnamese=True)
         section_tag = str(params.get("section_tag") or "[Verse]").strip() or "[Verse]"
         norm_lyrics = normalize_lyrics_text(lyrics, add_intro_tag=False, default_section_tag=section_tag)
         w_cnt = count_lyric_words(norm_lyrics)
@@ -2409,16 +2617,79 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
             density_msg += " ⚠️ Hơi dày chữ so với đoạn — AI có thể hát gấp hoặc nuốt chữ!"
         job["logs"].append(density_msg)
 
-        # 2. Chạy ACE Music V1 Flash cho đúng đoạn ngắn này (~1–1.5 phút!)
-        # Giữ plan.duration khớp seg_dur (+ tail_pad nếu cần) và trần ngầm +3.0s để tiếng ngân vang hết tự nhiên!
+        score_path: Optional[Path] = None
+        encoded_npz: Optional[Path] = None
+
+        if cover_engine == "audio_rerender":
+            # CHẾ ĐỘ #2: Audio Encoder + Rerender chính hãng (mã hóa thẳng sóng âm gốc → DiT render lời Việt, ~20s!)
+            job["stage"] = f"1/3 Flash Audio Encoder mã hóa sóng âm Đoạn {seg_idx} ({seg['duration']}s)..."
+            job["progress"] = 18
+            encoded_npz, _ = await run_flash_audio_encode(seg_orig_wav, seg_encoded_npz, caption, job)
+            job["progress"] = 45
+        else:
+            # 1. SheetSage2 chép giai điệu cho riêng đoạn 30-55s này (cache lại để tạo lại tốn 0s!)
+            if seg_raw_abc.is_file() and seg_raw_abc.stat().st_size > 20:
+                abc_raw = seg_raw_abc.read_text(encoding="utf-8")
+                job["logs"].append(f"♻️ Dùng lại bản nhạc ABC đã chép cho Đoạn {seg_idx} (0s chờ SheetSage2)!")
+                job["progress"] = 35
+            else:
+                job["stage"] = f"1/3 SheetSage2 chép giai điệu Đoạn {seg_idx} ({seg['duration']}s)..."
+                job["progress"] = 15
+                _, abc_raw, _ = await run_sheetsage2_transcribe(seg_orig_wav, seg_work_dir, False, job)
+                seg_raw_abc.write_text(abc_raw, encoding="utf-8")
+                seg["has_abc"] = True
+
+            if cover_engine == "full_abc":
+                # CHẾ ĐỘ #1: Đúng 100% nguyên bản docs/COVER.md — giữ nguyên Full ABC (V:Vocal + V:Ins + Hợp âm gốc)
+                abc_info = parse_abc_info(abc_raw)
+                score_path = seg_work_dir / "score.abc"
+                score_path.write_text(abc_raw.strip() + "\n", encoding="utf-8")
+                job["logs"].append(
+                    f"🎼 Đoạn {seg_idx} [{seg['time_label']} · {seg['duration']}s] (#1 Full ABC Chính hãng): "
+                    f"Tone={abc_info['key'] or '?'} · BPM={abc_info['bpm']} · giữ nguyên 100% V:Vocal + V:Ins + Hợp âm gốc!"
+                )
+            else:
+                strip_chords = (cover_engine == "clean_abc_nochords")
+                raw_info = parse_abc_info(abc_raw)
+                vocals_wav = proj_dir / "vocals.wav"
+                vocal_active_bars = await asyncio.to_thread(
+                    compute_vocal_active_bars,
+                    vocals_wav,
+                    float(seg["start"]),
+                    seg_dur,
+                    float(raw_info["sec_per_bar"]),
+                    int(raw_info["v1_bars"]),
+                )
+                proc_abc, abc_info = process_abc_for_cover(
+                    abc_raw,
+                    strip_chords=strip_chords,
+                    strip_ins=True,
+                    vocal_active_bars=vocal_active_bars,
+                    append_ending_rest=False,
+                )
+                score_path = seg_work_dir / "score.abc"
+                score_path.write_text(proc_abc, encoding="utf-8")
+                chord_note = "đã bỏ hợp âm" if strip_chords else "giữ hợp âm gốc neo nhịp"
+                extra_notes: List[str] = ["giữ trọn nốt ngân cuối đoạn"]
+                if abc_info.get("bleed_bars_cleaned", 0) > 0:
+                    extra_notes.append(f"lọc {abc_info['bleed_bars_cleaned']} ô nhạc cụ im tiếng đầu/giữa (Demucs)")
+                extra_suffix = " · " + " · ".join(extra_notes)
+                job["logs"].append(
+                    f"🎼 Đoạn {seg_idx} [{seg['time_label']} · {seg['duration']}s]: "
+                    f"Tone={abc_info['key'] or '?'} · BPM={abc_info['bpm']} · xóa bè V:Ins · {chord_note}{extra_suffix}"
+                )
+
+        # 2. Chạy ACE Music V1 Flash (DiT Rerender ~20s nếu chọn #2, hoặc Full/Clean ABC LM+DiT)
         tail_pad = max(-1.5, min(2.0, float(params.get("tail_pad", 0.0))))
         gen_dur = round(max(2.0, min(600.0, seg_dur + tail_pad)), 1)
-        job["stage"] = f"2/3 ACE Music V1 Flash đang hát Đoạn {seg_idx} ({gen_dur:.1f}s)..."
-        job["progress"] = 42
-        job["logs"].append(
-            f"🎯 Thời lượng sinh Đoạn {seg_idx}: gốc {seg_dur:.1f}s + đệm đuôi {tail_pad:+.1f}s → {gen_dur:.1f}s"
-        )
-        caption = format_caption(params["style_preset"], params.get("custom_prompt", ""), is_vietnamese=True)
+        if encoded_npz is not None:
+            job["stage"] = f"2/3 Flash DiT đang Rerender Đoạn {seg_idx} ({seg_dur:.1f}s)..."
+        else:
+            job["stage"] = f"2/3 ACE Music V1 Flash đang hát Đoạn {seg_idx} ({gen_dur:.1f}s)..."
+            job["logs"].append(
+                f"🎯 Thời lượng sinh Đoạn {seg_idx}: gốc {seg_dur:.1f}s + đệm đuôi {tail_pad:+.1f}s → {gen_dur:.1f}s"
+            )
+        job["progress"] = max(job["progress"], 45)
         seed_raw = str(params.get("seed_choice", "random"))
         seed_val = int(seed_raw) if seed_raw != "random" and seed_raw.lstrip("-").isdigit() else None
 
@@ -2426,7 +2697,7 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
             job_dir=seg_work_dir,
             caption=caption,
             lyrics=norm_lyrics,
-            duration=gen_dur,
+            duration=None if encoded_npz is not None else gen_dur,
             seed=seed_val,
             score_path=score_path,
             use_abc=False,
@@ -2435,9 +2706,11 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
             sampler=str(params.get("sampler", "ab3")),
             hissy_strength=float(params.get("hissyfilter", 1.0)),
             score_octaves=int(params.get("score_octaves", 0)),
-            lock_caption=True,
-            sampling_preset=str(params.get("sampling_preset", "strict")),
+            lock_caption=(cover_engine not in ("full_abc", "audio_rerender")),
+            sampling_preset=str(params.get("sampling_preset", "creative")),
             grace_sec=3.0,
+            encoded_npz=encoded_npz,
+            variation_strength=float(params.get("variation_strength", 1.0)) if encoded_npz is not None else None,
             job=job,
         )
 
@@ -2447,8 +2720,8 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
         elif stop_reason == "length":
             job["logs"].append("⚠️ LM chạm trần an toàn (length) — nếu câu cuối vẫn thiếu chữ, hãy chọn Đệm đuôi +0.8s!")
 
-        # 3. Lưu bản gốc đầy đủ + Tự động kiểm tra & cắt bỏ đoạn lặp câu đầu (0 VRAM, ~1.5s trên CPU)
-        job["stage"] = f"3/3 Kiểm tra lặp câu đầu & Lưu Đoạn {seg_idx} (48kHz)..."
+        # 3. Lưu bản gốc đầy đủ + Kiểm tra lặp câu đầu (chỉ cần cho chế độ LM/ABC; Audio Rerender đã khóa đúng số frame gốc!)
+        job["stage"] = f"3/3 Hoàn tất & Lưu Đoạn {seg_idx} (48kHz)..."
         job["progress"] = 92
         full_wav = proj_dir / f"seg_{seg_idx:02d}_gen_full.wav"
         out_wav = proj_dir / f"seg_{seg_idx:02d}_gen.wav"
@@ -2456,13 +2729,15 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
         shutil.copy2(wav_src, full_wav)
         shutil.copy2(full_wav, out_wav)
 
-        trimmed_at = await auto_trim_repeated_intro_tail(
-            full_wav=full_wav,
-            out_wav=out_wav,
-            lyrics=lyrics,
-            seg_dur=seg_dur,
-            log_list=job["logs"],
-        )
+        trimmed_at = None
+        if encoded_npz is None:
+            trimmed_at = await auto_trim_repeated_intro_tail(
+                full_wav=full_wav,
+                out_wav=out_wav,
+                lyrics=lyrics,
+                seg_dur=seg_dur,
+                log_list=job["logs"],
+            )
 
         await asyncio.to_thread(convert_wav_to_mp3, out_wav, out_mp3)
         shutil.rmtree(seg_work_dir / "flash_runs", ignore_errors=True)
@@ -3360,25 +3635,38 @@ async def api_segments_generate_one(
     style_preset: str = Form("vi_ballad_male"),
     custom_prompt: str = Form(""),
     strip_chords: str = Form("false"),
+    cover_engine: str = Form(""),
+    variation_strength: float = Form(1.0),
     lm_mode: str = Form("nanovllm_16"),
     dit_steps: int = Form(32),
     sampler: str = Form("ab3"),
     hissyfilter: float = Form(1.0),
     score_octaves: int = Form(0),
     seed_choice: str = Form("random"),
-    sampling_preset: str = Form("strict"),
+    sampling_preset: str = Form("creative"),
     section_tag: str = Form("[Verse]"),
     tail_pad: float = Form(0.0),
 ) -> JSONResponse:
     if not lyrics.strip():
         raise HTTPException(status_code=400, detail=f"Hãy nhập lời tiếng Việt cho Đoạn {seg_idx}!")
+
+    resolved_engine = cover_engine.strip()
+    if resolved_engine not in ("full_abc", "audio_rerender", "clean_abc_chords", "clean_abc_nochords"):
+        resolved_engine = "clean_abc_nochords" if strip_chords.lower() == "true" else "full_abc"
+
+    engine_labels = {
+        "full_abc": "#1 Full ABC Chính hãng",
+        "audio_rerender": "#2 Audio Encoder + Rerender",
+        "clean_abc_chords": "ABC Lọc V:Ins + Giữ hợp âm",
+        "clean_abc_nochords": "ABC Lọc V:Ins + Bỏ hợp âm",
+    }
     job_id = f"{time.strftime('%H%M%S')}_{uuid.uuid4().hex[:6]}"
     JOBS[job_id] = {
         "id": job_id,
         "status": "running",
         "stage": f"Đang khởi tạo Đoạn {seg_idx}...",
         "progress": 5,
-        "logs": [f"[{time.strftime('%H:%M:%S')}] Bắt đầu Cover Đoạn {seg_idx} (bỏ bè V:Ins · Hissyfilter 100%)..."],
+        "logs": [f"[{time.strftime('%H:%M:%S')}] Bắt đầu Cover Đoạn {seg_idx} ({engine_labels.get(resolved_engine, resolved_engine)})..."],
         "result": None,
         "error": None,
     }
@@ -3388,14 +3676,16 @@ async def api_segments_generate_one(
         "lyrics": lyrics,
         "style_preset": style_preset,
         "custom_prompt": custom_prompt,
-        "strip_chords": strip_chords.lower() == "true",
+        "strip_chords": resolved_engine == "clean_abc_nochords",
+        "cover_engine": resolved_engine,
+        "variation_strength": max(0.3, min(1.0, float(variation_strength))),
         "lm_mode": lm_mode,
         "dit_steps": max(12, min(50, int(dit_steps))),
         "sampler": sampler if sampler in ("ab3", "midpoint", "euler") else "ab3",
         "hissyfilter": max(0.0, min(1.0, float(hissyfilter))),
         "score_octaves": max(-1, min(1, int(score_octaves))),
         "seed_choice": seed_choice,
-        "sampling_preset": sampling_preset if sampling_preset in SAMPLING_PRESETS else "strict",
+        "sampling_preset": sampling_preset if sampling_preset in SAMPLING_PRESETS else "creative",
         "section_tag": section_tag.strip() or "[Verse]",
         "tail_pad": max(-1.5, min(2.0, float(tail_pad))),
     }

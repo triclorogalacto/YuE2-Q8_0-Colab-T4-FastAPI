@@ -284,22 +284,22 @@
               <option value="transformers_bf16">Transformers BF16 · Tham chiếu (Chậm nhất)</option>
             </select>
           </div>
-          <div class="grid2">
-            <div>
-              <label for="segSampling">Độ bám lời & nhịp</label>
-              <select id="segSampling">
-                <option value="strict" selected>Chặt chẽ · Ít bịa lời (Khuyên dùng)</option>
-                <option value="balanced">Cân bằng · Tự nhiên</option>
-                <option value="creative">Tự do · Mặc định gốc</option>
-              </select>
-            </div>
-            <div>
-              <label for="segChords">Hợp âm trong ABC</label>
-              <select id="segChords">
-                <option value="false" selected>Giữ hợp âm + Xóa V:Ins (Khớp nhịp)</option>
-                <option value="true">Bỏ cả hợp âm (Phối tự do)</option>
-              </select>
-            </div>
+          <div>
+            <label for="segCoverEngine">🔥 Chế độ Cover Flash (Thử #1 Full ABC hoặc #2 Audio Rerender từ sóng âm gốc)</label>
+            <select id="segCoverEngine">
+              <option value="full_abc" selected>🎼 #1 Full ABC Chính hãng (Giữ nguyên V:Vocal + V:Ins + Hợp âm gốc)</option>
+              <option value="audio_rerender">🎧 #2 Audio Encoder + Rerender (Sóng âm gốc · Không qua ABC · ~20s/đoạn)</option>
+              <option value="clean_abc_chords">🎯 ABC Lọc V:Ins + Giữ hợp âm (Chế độ cũ)</option>
+              <option value="clean_abc_nochords">🎯 ABC Lọc V:Ins + Bỏ hợp âm (Phối tự do)</option>
+            </select>
+          </div>
+          <div>
+            <label for="segSampling">Độ bám lời & nhịp (Sampling · chỉ áp dụng cho ABC)</label>
+            <select id="segSampling">
+              <option value="creative" selected>Mặc định gốc Flash (T=1.0 · Khuyên dùng với #1 Full ABC)</option>
+              <option value="balanced">Cân bằng · Tự nhiên (T=0.78)</option>
+              <option value="strict">Chặt chẽ · Ít bịa lời (T=0.65)</option>
+            </select>
           </div>
           <div class="grid2">
             <div>
@@ -444,10 +444,12 @@
         </div>
         <div class="grid2">
           <div>
-            <label for="coverMode">Chế độ bản nhạc ABC</label>
+            <label for="coverMode">🔥 Chế độ Cover Flash</label>
             <select id="coverMode">
-              <option value="true" selected>Chỉ giữ giai điệu (Xóa V:Ins · Tuân style)</option>
-              <option value="false">Giai điệu + Hợp âm gốc</option>
+              <option value="full_abc" selected>🎼 #1 Full ABC Chính hãng (Nguyên bài · Đủ V:Vocal + V:Ins)</option>
+              <option value="audio_rerender">🎧 #2 Audio Encoder + Rerender (Từ sóng âm gốc)</option>
+              <option value="clean_abc_chords">🎯 ABC Lọc V:Ins + Giữ hợp âm</option>
+              <option value="clean_abc_nochords">🎯 ABC Lọc V:Ins + Bỏ hợp âm (Phối tự do)</option>
             </select>
           </div>
           <div>
@@ -531,9 +533,9 @@
           <div>
             <label for="coverSampling">Độ bám lời & nhịp</label>
             <select id="coverSampling">
-              <option value="strict" selected>Chặt chẽ · Ít bịa lời</option>
+              <option value="creative" selected>Mặc định gốc Flash (Khuyên dùng với #1)</option>
               <option value="balanced">Cân bằng</option>
-              <option value="creative">Tự do · Mặc định gốc</option>
+              <option value="strict">Chặt chẽ · Ít bịa lời</option>
             </select>
           </div>
           <div>
@@ -1115,14 +1117,16 @@
     fd.append('lyrics', lyrics);
     fd.append('style_preset', document.getElementById('segStyle').value);
     fd.append('custom_prompt', document.getElementById('segCustomPrompt').value);
-    fd.append('strip_chords', document.getElementById('segChords').value);
+    const segEngine = document.getElementById('segCoverEngine')?.value || 'full_abc';
+    fd.append('cover_engine', segEngine);
+    fd.append('strip_chords', segEngine === 'clean_abc_nochords' ? 'true' : 'false');
     fd.append('lm_mode', document.getElementById('segLm')?.value || 'nanovllm_16');
     fd.append('dit_steps', steps || '32');
     fd.append('sampler', sampler || 'ab3');
     fd.append('hissyfilter', document.getElementById('segHissy').value);
     fd.append('score_octaves', document.getElementById('segOctave').value);
     fd.append('seed_choice', document.getElementById('segSeed_' + segIdx)?.value || 'random');
-    fd.append('sampling_preset', document.getElementById('segSampling')?.value || 'strict');
+    fd.append('sampling_preset', document.getElementById('segSampling')?.value || 'creative');
     fd.append('section_tag', document.getElementById('segTag_' + segIdx)?.value || '[Verse]');
     fd.append('tail_pad', document.getElementById('segTailPad')?.value || '0');
 
@@ -1230,6 +1234,11 @@
     const reuseId = document.getElementById('reuseAbc').value;
     const customAbc = document.getElementById('customAbc').value.trim();
     const lyrics = document.getElementById('coverLyrics').value.trim();
+    const coverEngine = document.getElementById('coverMode').value || 'full_abc';
+    if (coverEngine === 'audio_rerender' && !uploadedCover) {
+      showToast('Chế độ #2 Audio Rerender cần tải lên file bài hát gốc ở bước 1!');
+      return;
+    }
     if (!uploadedCover && !reuseId && !customAbc) { showToast('Hãy chọn bài hát gốc (hoặc ABC đã lưu)!'); return; }
     if (!lyrics) { showToast('Hãy nhập lời tiếng Việt!'); return; }
     let srcDur = uploadedCover ? uploadedCover.duration : 0;
@@ -1246,7 +1255,8 @@
     fd.append('reuse_abc_id', reuseId);
     fd.append('custom_abc', customAbc);
     fd.append('source_duration', String(srcDur));
-    fd.append('melody_only', document.getElementById('coverMode').value);
+    fd.append('cover_engine', coverEngine);
+    fd.append('melody_only', coverEngine === 'clean_abc_nochords' ? 'true' : 'false');
     fd.append('style_preset', document.getElementById('coverStyle').value);
     fd.append('custom_prompt', document.getElementById('coverCustomPrompt').value);
     fd.append('lyrics', lyrics);
@@ -1257,7 +1267,7 @@
     fd.append('hissyfilter', document.getElementById('coverHissy').value);
     fd.append('score_octaves', document.getElementById('coverOctave').value);
     fd.append('seed_choice', document.getElementById('coverSeed').value);
-    fd.append('sampling_preset', document.getElementById('coverSampling')?.value || 'strict');
+    fd.append('sampling_preset', document.getElementById('coverSampling')?.value || 'creative');
     try {
       const r = await fetch('/api/generate', { method: 'POST', body: fd });
       const d = await r.json();
