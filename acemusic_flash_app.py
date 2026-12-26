@@ -1736,19 +1736,13 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
         job["logs"].append(density_msg)
 
         # 2. Chạy ACE Music V1 Flash cho đúng đoạn ngắn này (~1–1.5 phút!)
-        # Căn đúng độ dài bản nhạc ABC (tránh thiếu nốt cuối khi SheetSage2 làm tròn ô nhịp)
-        # và chỉ thêm đệm vi mô +0.5s (đủ chốt chữ cuối, KHÔNG dư 2.5s khiến LM lặp lại câu đầu!)
-        abc_dur = (
-            float(abc_info["v1_bars"]) * float(abc_info["sec_per_bar"])
-            if (abc_info.get("v1_bars", 0) > 0 and abc_info.get("sec_per_bar", 0) > 0)
-            else seg_dur
-        )
-        base_dur = max(seg_dur, min(abc_dur, seg_dur + 1.2))
-        gen_dur = round(min(600.0, base_dur + 0.5), 1)
+        # Mặc định tail_pad=0.0 (khớp khít seg_dur để LM KHÔNG có khoảng trống lặp lại câu đầu)
+        tail_pad = max(-1.5, min(2.0, float(params.get("tail_pad", 0.0))))
+        gen_dur = round(max(2.0, min(600.0, seg_dur + tail_pad)), 1)
         job["stage"] = f"2/3 ACE Music V1 Flash đang hát Đoạn {seg_idx} ({gen_dur:.1f}s)..."
         job["progress"] = 42
         job["logs"].append(
-            f"🎯 Khớp thời lượng chuẩn ABC: đoạn gốc {seg_dur:.1f}s · ABC {abc_dur:.1f}s → trần sinh {gen_dur:.1f}s (+0.5s chống lặp & cắt chữ)"
+            f"🎯 Thời lượng sinh Đoạn {seg_idx}: gốc {seg_dur:.1f}s + đệm đuôi {tail_pad:+.1f}s → {gen_dur:.1f}s"
         )
         caption = format_caption(params["style_preset"], params.get("custom_prompt", ""), is_vietnamese=True)
         seed_raw = str(params.get("seed_choice", "random"))
@@ -2675,6 +2669,7 @@ async def api_segments_generate_one(
     seed_choice: str = Form("random"),
     sampling_preset: str = Form("strict"),
     section_tag: str = Form("[Verse]"),
+    tail_pad: float = Form(0.0),
 ) -> JSONResponse:
     if not lyrics.strip():
         raise HTTPException(status_code=400, detail=f"Hãy nhập lời tiếng Việt cho Đoạn {seg_idx}!")
@@ -2703,6 +2698,7 @@ async def api_segments_generate_one(
         "seed_choice": seed_choice,
         "sampling_preset": sampling_preset if sampling_preset in SAMPLING_PRESETS else "strict",
         "section_tag": section_tag.strip() or "[Verse]",
+        "tail_pad": max(-1.5, min(2.0, float(tail_pad))),
     }
     asyncio.create_task(run_generate_segment_job(job_id, params))
     return JSONResponse({"ok": True, "job_id": job_id})

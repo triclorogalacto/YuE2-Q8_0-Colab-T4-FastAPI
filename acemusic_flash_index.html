@@ -309,13 +309,24 @@
               </select>
             </div>
           </div>
-          <div>
-            <label for="segOctave">Đổi quãng giọng</label>
-            <select id="segOctave">
-              <option value="0" selected>Giữ nguyên quãng gốc</option>
-              <option value="1">+1 Quãng tám (Giọng Nữ)</option>
-              <option value="-1">-1 Quãng tám (Giọng Nam)</option>
-            </select>
+          <div class="grid2">
+            <div>
+              <label for="segOctave">Đổi quãng giọng</label>
+              <select id="segOctave">
+                <option value="0" selected>Giữ nguyên quãng gốc</option>
+                <option value="1">+1 Quãng tám (Giọng Nữ)</option>
+                <option value="-1">-1 Quãng tám (Giọng Nam)</option>
+              </select>
+            </div>
+            <div>
+              <label for="segTailPad">Đệm đuôi đoạn</label>
+              <select id="segTailPad">
+                <option value="0" selected>0s · Chuẩn (Không lặp chữ đầu)</option>
+                <option value="-0.6">-0.6s · Gọn thêm (Nếu vẫn lặp)</option>
+                <option value="0.8">+0.8s · Nới đuôi (Nếu cụt chữ cuối)</option>
+                <option value="1.5">+1.5s · Nới rộng</option>
+              </select>
+            </div>
           </div>
         </div>
 
@@ -1056,6 +1067,7 @@
     fd.append('seed_choice', document.getElementById('segSeed_' + segIdx)?.value || 'random');
     fd.append('sampling_preset', document.getElementById('segSampling')?.value || 'strict');
     fd.append('section_tag', document.getElementById('segTag_' + segIdx)?.value || '[Verse]');
+    fd.append('tail_pad', document.getElementById('segTailPad')?.value || '0');
 
     try {
       const r = await fetch('/api/segments/generate_one', { method: 'POST', body: fd });
