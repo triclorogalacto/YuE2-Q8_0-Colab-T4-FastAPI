@@ -691,6 +691,28 @@ def _abc_bar_rest_token(abc_text: str) -> str:
     return f"z{units}" if units > 1 else "z"
 
 
+def _split_abc_bars(body: str) -> Tuple[List[str], str]:
+    """Tách danh sách ô nhịp trên 1 dòng ABC và giữ nguyên vạch nhịp kết (|], ||, |)."""
+    stripped = body.rstrip()
+    if stripped.endswith("|]"):
+        end_bar = "|]"
+        core = stripped[:-2]
+    elif stripped.endswith("||"):
+        end_bar = "||"
+        core = stripped[:-2]
+    elif stripped.endswith(":|"):
+        end_bar = ":|"
+        core = stripped[:-2]
+    elif stripped.endswith("|"):
+        end_bar = "|"
+        core = stripped[:-1]
+    else:
+        end_bar = "|"
+        core = stripped
+    bars = [seg.strip() for seg in core.split("|") if seg.strip()]
+    return bars, end_bar
+
+
 def parse_abc_info(abc_text: str) -> Dict[str, Any]:
     bpm = 100.0
     m_q = re.search(r"^Q:\s*(?:(\d+)/(\d+)\s*=\s*)?(\d+(?:\.\d+)?)\s*$", abc_text, re.M)
@@ -721,15 +743,16 @@ def parse_abc_info(abc_text: str) -> Dict[str, Any]:
             if s.startswith("[V:") and "]" in s:
                 rest = s.split("]", 1)[1].strip()
                 if in_body and cur_voice in ("1", "vocal") and "|" in rest:
-                    v1_bars.extend([b.strip() for b in rest.split("|") if b.strip()])
+                    bars, _ = _split_abc_bars(rest)
+                    v1_bars.extend(bars)
             continue
         if re.match(r"^[A-Za-z]:", s):
             if s.startswith("K:"):
                 in_body = True
             continue
         if in_body and cur_voice in ("1", "vocal") and "|" in s:
-            parts = [b.strip() for b in s.split("|") if b.strip()]
-            v1_bars.extend(parts)
+            bars, _ = _split_abc_bars(s)
+            v1_bars.extend(bars)
 
     leading_rest_bars = 0
     for bar in v1_bars:
@@ -750,6 +773,62 @@ def parse_abc_info(abc_text: str) -> Dict[str, Any]:
     }
 
 
+def compute_vocal_active_bars(
+    vocals_wav: Path,
+    seg_start: float,
+    seg_dur: float,
+    sec_per_bar: float,
+    num_bars: int,
+) -> Optional[List[bool]]:
+    """Dùng file vocals.wav sạch (Demucs) xác định chính xác ô nhịp nào ca sĩ gốc thực sự có hát (lọc nhạc cụ lọt vào V:Vocal)."""
+    if not vocals_wav.is_file() or sec_per_bar <= 0.1 or num_bars <= 0:
+        return None
+    try:
+        import numpy as np
+        import soundfile as sf
+
+        with sf.SoundFile(str(vocals_wav)) as f:
+            sr = f.samplerate
+            start_frame = max(0, int(round(seg_start * sr)))
+            read_frames = max(sr, int(round(max(seg_dur, num_bars * sec_per_bar) * sr)))
+            f.seek(min(start_frame, max(0, len(f) - 1)))
+            data = f.read(read_frames, always_2d=True)
+        if len(data) < sr // 2:
+            return None
+        mono = data.mean(axis=1).astype(np.float32)
+        hop = max(1, int(0.02 * sr))
+        n_frames = len(mono) // hop
+        if n_frames < 10:
+            return None
+        frames = mono[: n_frames * hop].reshape(n_frames, hop)
+        rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
+        peak = float(np.percentile(rms, 98))
+        thresh = max(1e-4, peak * (10.0 ** (-28.0 / 20.0)))
+
+        flags: List[bool] = []
+        for b in range(num_bars):
+            f0 = int(round((b * sec_per_bar) / 0.02))
+            f1 = int(round(((b + 1) * sec_per_bar) / 0.02))
+            f0 = max(0, min(n_frames, f0))
+            f1 = max(f0, min(n_frames, f1))
+            if f1 <= f0:
+                flags.append(False)
+            else:
+                active_ratio = float(np.mean(rms[f0:f1] >= thresh))
+                flags.append(active_ratio >= 0.08)
+        # An toàn: nếu Demucs lỡ lọc quá tay (<20% ô có tiếng) thì bỏ qua để không xóa nhầm giọng hát
+        if sum(flags) < max(1, int(num_bars * 0.2)):
+            return None
+        return flags
+    except Exception:
+        return None
+
+
+def _bar_has_notes(bar_str: str) -> bool:
+    no_chords = re.sub(r'"[^"]*"', "", bar_str or "")
+    return bool(re.search(r"[a-gA-G]", no_chords))
+
+
 def process_abc_for_cover(
     abc_text: str,
     *,
@@ -757,8 +836,10 @@ def process_abc_for_cover(
     strip_ins: bool = False,
     target_duration: Optional[float] = None,
     source_duration: float = 0.0,
+    vocal_active_bars: Optional[List[bool]] = None,
+    append_ending_rest: bool = False,
 ) -> Tuple[str, Dict[str, Any]]:
-    """Cắt ABC khớp thời lượng, tùy chọn xóa bè nhạc cụ V:Ins (thay bằng nghỉ) và bỏ hợp âm để AI tuân style."""
+    """Cắt ABC khớp thời lượng, xóa bè nhạc cụ V:Ins, lọc nhạc cụ lọt vào V:Vocal và thêm ô nghỉ kết z8 chống lặp câu đầu."""
     info = parse_abc_info(abc_text)
     out_text = abc_text
     rest_tok = _abc_bar_rest_token(abc_text)
@@ -839,11 +920,9 @@ def process_abc_for_cover(
                 prefix = ln[:idx_r] + " "
                 body = ln[idx_r:]
             if in_body and cur_voice in ("ins", "2", "instrumental") and "|" in body:
-                # Giữ nguyên số lượng ô nhịp & vạch nhịp cuối, thay nốt nhạc cụ bằng nghỉ z
-                end_bar = "|]" if body.rstrip().endswith("|]") else "||" if body.rstrip().endswith("||") else "|"
-                n_bars = len([seg for seg in body.replace("|]", "|").replace("||", "|").split("|") if seg.strip()])
-                if n_bars > 0:
-                    cleaned_lines.append(prefix + " | ".join([rest_tok] * n_bars) + " " + end_bar)
+                bars, end_bar = _split_abc_bars(body)
+                if bars:
+                    cleaned_lines.append(prefix + " | ".join([rest_tok] * len(bars)) + " " + end_bar)
                 else:
                     cleaned_lines.append(ln)
             else:
@@ -867,6 +946,102 @@ def process_abc_for_cover(
         out_text = "\n".join(cleaned_lines)
         info["chords_stripped"] = True
 
+    # 4. Lọc nốt nhạc cụ (piano/dây) bị SheetSage2 nhận nhầm vào V:Vocal tại các ô nhịp ca sĩ gốc im tiếng
+    bleed_cleaned = 0
+    if vocal_active_bars:
+        cleaned_lines = []
+        in_body = False
+        cur_voice = "vocal"
+        v_bar_idx = 0
+        for ln in out_text.splitlines():
+            s = ln.strip()
+            vname = _extract_voice_name(s)
+            if vname is not None and not (s.startswith("[V:") and "]" in s and "|" in s.split("]", 1)[1]):
+                cur_voice = vname
+                cleaned_lines.append(ln)
+                continue
+            if s.startswith("K:"):
+                in_body = True
+                cleaned_lines.append(ln)
+                continue
+            prefix = ""
+            body = ln
+            if vname is not None and s.startswith("[V:") and "]" in s:
+                cur_voice = vname
+                idx_r = ln.index("]") + 1
+                prefix = ln[:idx_r] + " "
+                body = ln[idx_r:]
+            if in_body and cur_voice in ("1", "vocal") and "|" in body:
+                bars, end_bar = _split_abc_bars(body)
+                new_bars = []
+                for b_str in bars:
+                    is_active = vocal_active_bars[v_bar_idx] if v_bar_idx < len(vocal_active_bars) else True
+                    v_bar_idx += 1
+                    if not is_active and _bar_has_notes(b_str):
+                        ch_m = re.match(r'^("[^"]*")', b_str.strip())
+                        ch_prefix = (ch_m.group(1) + " ") if (ch_m and not strip_chords) else ""
+                        new_bars.append(ch_prefix + rest_tok)
+                        bleed_cleaned += 1
+                    else:
+                        new_bars.append(b_str)
+                if new_bars:
+                    cleaned_lines.append(prefix + " | ".join(new_bars) + " " + end_bar)
+                else:
+                    cleaned_lines.append(ln)
+            else:
+                cleaned_lines.append(ln)
+        out_text = "\n".join(cleaned_lines)
+    info["bleed_bars_cleaned"] = bleed_cleaned
+
+    # 5. Chèn thêm 1 ô nghỉ thanh nhạc tường minh (| z8 |]) vào cuối các bè nếu ô cuối V:Vocal vẫn đang có nốt hát
+    # → Báo cho V1 Flash dừng hát và giữ trọn tiếng ngân trên ô nghỉ cuối thay vì quay lại lặp câu đầu!
+    ending_rest_added = False
+    if append_ending_rest:
+        lines = out_text.splitlines()
+        in_body = False
+        cur_voice = "vocal"
+        last_line_by_voice: Dict[str, int] = {}
+        last_vocal_bar_has_notes = False
+        for li, ln in enumerate(lines):
+            s = ln.strip()
+            vname = _extract_voice_name(s)
+            if vname is not None and not (s.startswith("[V:") and "]" in s and "|" in s.split("]", 1)[1]):
+                cur_voice = vname
+                continue
+            if s.startswith("K:"):
+                in_body = True
+                continue
+            body = ln
+            if vname is not None and s.startswith("[V:") and "]" in s:
+                cur_voice = vname
+                body = ln[ln.index("]") + 1 :]
+            if in_body and "|" in body:
+                bars, _ = _split_abc_bars(body)
+                if bars:
+                    last_line_by_voice[cur_voice] = li
+                    if cur_voice in ("1", "vocal"):
+                        last_vocal_bar_has_notes = _bar_has_notes(bars[-1])
+
+        if last_vocal_bar_has_notes and last_line_by_voice:
+            for vkey, li in last_line_by_voice.items():
+                ln = lines[li]
+                s = ln.strip()
+                vname = _extract_voice_name(s)
+                prefix = ""
+                body = ln
+                if vname is not None and s.startswith("[V:") and "]" in s:
+                    idx_r = ln.index("]") + 1
+                    prefix = ln[:idx_r] + " "
+                    body = ln[idx_r:]
+                bars, _ = _split_abc_bars(body)
+                if bars:
+                    bars.append(rest_tok)
+                    lines[li] = prefix + " | ".join(bars) + " |]"
+            out_text = "\n".join(lines)
+            ending_rest_added = True
+
+    info["ending_rest_added"] = ending_rest_added
+    info["ending_rest_sec"] = round(float(info["sec_per_bar"]), 2) if ending_rest_added else 0.0
     return out_text.strip() + "\n", info
 
 
@@ -1092,6 +1267,7 @@ async def invoke_acemusic_generate(
     score_octaves: int,
     lock_caption: bool,
     sampling_preset: str = "strict",
+    grace_sec: float = 3.0,
     job: Dict[str, Any],
 ) -> Tuple[Path, Dict[str, Any]]:
     if not ACEMUSIC_PYTHON.is_file():
@@ -1122,11 +1298,12 @@ async def invoke_acemusic_generate(
     )
     if duration is not None and duration >= 2.0:
         d_val = round(min(600.0, float(duration)), 1)
-        max_d_val = round(min(600.0, d_val + 3.0), 1)
+        g_val = max(0.0, float(grace_sec))
+        max_d_val = round(min(600.0, d_val + g_val), 1)
         max_toks = int(round(max_d_val * 25))
         job["logs"].append(
             f"🔒 Nhịp kế hoạch: {d_val:.1f}s · trần an toàn ngầm: {max_d_val:.1f}s "
-            f"(+3s chống cắt câu cuối + tự động cắt đuôi nếu LM lặp câu đầu · tối đa {max_toks} token)"
+            f"(+{g_val:.1f}s chống cắt câu cuối + tự động cắt đuôi nếu LM lặp câu đầu · tối đa {max_toks} token)"
         )
     else:
         d_val = None
@@ -1340,6 +1517,7 @@ async def run_music_job(job_id: str, params: Dict[str, Any]) -> None:
                 strip_ins=melody_only,
                 target_duration=target_dur,
                 source_duration=detected_dur,
+                append_ending_rest=True,
             )
             score_path = job_dir / "score.abc"
             score_path.write_text(proc_abc, encoding="utf-8")
@@ -1356,6 +1534,8 @@ async def run_music_job(job_id: str, params: Dict[str, Any]) -> None:
                 notes_str += " · đã xóa bè nhạc cụ V:Ins"
             if abc_info.get("chords_stripped"):
                 notes_str += " · bỏ hợp âm cứng để AI tuân style hơn"
+            if abc_info.get("ending_rest_added"):
+                notes_str += f" · +1 ô nghỉ kết ({abc_info['ending_rest_sec']}s giữ tiếng ngân & báo dừng hát)"
             job["logs"].append(notes_str)
             if add_intro:
                 job["logs"].append("💡 Tự động chèn thẻ [Intro] đầu lời để không hát đè lên đoạn nhạc dạo đầu!")
@@ -2180,23 +2360,41 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
             seg_raw_abc.write_text(abc_raw, encoding="utf-8")
             seg["has_abc"] = True
 
-        # Xóa bè nhạc cụ V:Ins (bắt buộc để AI tuân style!) + mặc định GIỮ hợp âm gốc để neo nhịp/giọng chắc
+        # Xóa bè nhạc cụ V:Ins + Lọc nốt nhạc cụ lọt vào V:Vocal bằng vocals.wav Demucs + Thêm ô nghỉ kết z8 chống lặp & giữ tiếng ngân
         strip_chords = bool(params.get("strip_chords", False))
+        seg_dur = float(seg["duration"])
+        raw_info = parse_abc_info(abc_raw)
+        vocals_wav = proj_dir / "vocals.wav"
+        vocal_active_bars = await asyncio.to_thread(
+            compute_vocal_active_bars,
+            vocals_wav,
+            float(seg["start"]),
+            seg_dur,
+            float(raw_info["sec_per_bar"]),
+            int(raw_info["v1_bars"]),
+        )
         proc_abc, abc_info = process_abc_for_cover(
             abc_raw,
             strip_chords=strip_chords,
             strip_ins=True,
+            vocal_active_bars=vocal_active_bars,
+            append_ending_rest=True,
         )
         score_path = seg_work_dir / "score.abc"
         score_path.write_text(proc_abc, encoding="utf-8")
         chord_note = "đã bỏ hợp âm" if strip_chords else "giữ hợp âm gốc neo nhịp"
+        extra_notes: List[str] = []
+        if abc_info.get("bleed_bars_cleaned", 0) > 0:
+            extra_notes.append(f"lọc {abc_info['bleed_bars_cleaned']} ô nhạc cụ lọt vào V:Vocal (Demucs)")
+        if abc_info.get("ending_rest_added"):
+            extra_notes.append(f"+1 ô nghỉ kết z ({abc_info['ending_rest_sec']}s báo dừng hát & giữ tiếng ngân)")
+        extra_suffix = (" · " + " · ".join(extra_notes)) if extra_notes else ""
         job["logs"].append(
             f"🎼 Đoạn {seg_idx} [{seg['time_label']} · {seg['duration']}s]: "
-            f"Tone={abc_info['key'] or '?'} · BPM={abc_info['bpm']} · xóa bè V:Ins · {chord_note}"
+            f"Tone={abc_info['key'] or '?'} · BPM={abc_info['bpm']} · xóa bè V:Ins · {chord_note}{extra_suffix}"
         )
 
         # Kiểm tra mật độ chữ tiếng Việt so với thời lượng đoạn để cảnh báo sớm nguy cơ bịa lời/nhòe chữ
-        seg_dur = float(seg["duration"])
         section_tag = str(params.get("section_tag") or "[Verse]").strip() or "[Verse]"
         norm_lyrics = normalize_lyrics_text(lyrics, add_intro_tag=False, default_section_tag=section_tag)
         w_cnt = count_lyric_words(norm_lyrics)
@@ -2209,13 +2407,15 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
         job["logs"].append(density_msg)
 
         # 2. Chạy ACE Music V1 Flash cho đúng đoạn ngắn này (~1–1.5 phút!)
-        # Mặc định tail_pad=0.0 (khớp khít seg_dur để LM KHÔNG có khoảng trống lặp lại câu đầu)
+        # Nếu đã chèn ô nghỉ kết z tường minh (| z8 |]), cộng đúng phần ô nghỉ (tối đa +2.4s) vào plan.duration để tiếng ngân vang hết tự nhiên
         tail_pad = max(-1.5, min(2.0, float(params.get("tail_pad", 0.0))))
-        gen_dur = round(max(2.0, min(600.0, seg_dur + tail_pad)), 1)
+        rest_extra = round(min(2.4, float(abc_info.get("ending_rest_sec", 0.0))), 1) if abc_info.get("ending_rest_added") else 0.0
+        gen_dur = round(max(2.0, min(600.0, seg_dur + rest_extra + tail_pad)), 1)
         job["stage"] = f"2/3 ACE Music V1 Flash đang hát Đoạn {seg_idx} ({gen_dur:.1f}s)..."
         job["progress"] = 42
+        rest_txt = f" + ô nghỉ kết {rest_extra:.1f}s" if rest_extra > 0 else ""
         job["logs"].append(
-            f"🎯 Thời lượng sinh Đoạn {seg_idx}: gốc {seg_dur:.1f}s + đệm đuôi {tail_pad:+.1f}s → {gen_dur:.1f}s"
+            f"🎯 Thời lượng sinh Đoạn {seg_idx}: gốc {seg_dur:.1f}s{rest_txt} + đệm đuôi {tail_pad:+.1f}s → {gen_dur:.1f}s"
         )
         caption = format_caption(params["style_preset"], params.get("custom_prompt", ""), is_vietnamese=True)
         seed_raw = str(params.get("seed_choice", "random"))
@@ -2236,6 +2436,7 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
             score_octaves=int(params.get("score_octaves", 0)),
             lock_caption=True,
             sampling_preset=str(params.get("sampling_preset", "strict")),
+            grace_sec=2.0 if rest_extra > 0 else 3.0,
             job=job,
         )
 
