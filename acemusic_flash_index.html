@@ -679,10 +679,10 @@
             </div>
             <span class="badge ${x.kind === 'cover' ? 'cover' : ''}">${x.kind === 'cover' ? 'COVER' : 'T2M'}</span>
           </div>
-          <audio controls playsinline preload="none" src="${x.files.mp3}"></audio>
+          ${x.files && x.files.mp3 ? `<audio controls playsinline preload="none" src="${x.files.mp3}"></audio>` : ''}
           <div class="row">
-            <a class="btn btn-soft" href="/api/download/${encodeURIComponent(x.id)}/cover_320k.mp3" target="_blank" rel="noopener">⬇️ MP3</a>
-            <a class="btn btn-soft" href="/api/download/${encodeURIComponent(x.id)}/cover_48k.wav" target="_blank" rel="noopener">⬇️ WAV 48k</a>
+            ${x.files && x.files.mp3 ? `<a class="btn btn-soft" href="/api/download/${encodeURIComponent(x.id)}/cover_320k.mp3" target="_blank" rel="noopener">⬇️ MP3</a>` : ''}
+            ${x.files && x.files.wav ? `<a class="btn btn-soft" href="/api/download/${encodeURIComponent(x.id)}/cover_48k.wav" target="_blank" rel="noopener">⬇️ WAV 48k</a>` : ''}
             ${x.has_abc ? `<button class="btn btn-soft" onclick="reuseFromHistory('${x.id}')">♻️ Cover lại từ ABC</button>` : ''}
             <button class="btn btn-danger" onclick="deleteItem('${x.id}')">🗑️</button>
           </div>

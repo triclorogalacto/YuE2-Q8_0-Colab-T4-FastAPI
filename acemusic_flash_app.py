@@ -253,11 +253,13 @@ def parse_generate_json(output_tail: str) -> Optional[Dict[str, Any]]:
 def make_acemusic_env() -> Dict[str, str]:
     env = os.environ.copy()
     env["PYTHONPATH"] = str(REPO_DIR) + (":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-    env["ACEMUSIC_LOW_VRAM"] = "1"
+    # --staged đã xả hoàn toàn LM trước khi nạp DiT+Decoder -> dùng toàn bộ 14.5GB VRAM T4
+    # Chỉ park 2 text encoder (2.8GB) ở RAM host, KHÔNG bật ACEMUSIC_LOW_VRAM=1 (vốn khóa cứng trần 4GB!)
+    env["ACEMUSIC_LOW_VRAM"] = "0"
+    env["ACEMUSIC_PARK_ENCODERS"] = "1"
+    env["ACEMUSIC_AUDIO_VRAM_GIB"] = "12"
     env["ACEMUSIC_COMPILE"] = "0"
     env["ACEMUSIC_PIN_ENCODERS"] = "0"
-    env["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
-    env["PYTORCH_ALLOC_CONF"] = "expandable_segments:True"
     env["PYTHONUNBUFFERED"] = "1"
     return env
 
@@ -296,7 +298,6 @@ async def run_sheetsage2_transcribe(
         cmd.append("--melody-only")
 
     env = os.environ.copy()
-    env["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
     env["PYTHONUNBUFFERED"] = "1"
 
     job["logs"].append(
@@ -350,6 +351,7 @@ async def invoke_acemusic_generate(
     def build_cmd(backend_choice: str) -> List[str]:
         runs_dir = job_dir / "flash_runs"
         runs_dir.mkdir(parents=True, exist_ok=True)
+        # Bỏ --whole-song để DiT render từng cửa sổ 768 frame (30.72s) mượt mà & không bao giờ OOM!
         cmd = [
             str(ACEMUSIC_PYTHON),
             "-m",
@@ -359,7 +361,6 @@ async def invoke_acemusic_generate(
             "--backend",
             "pytorch",
             "--staged",
-            "--whole-song",
             "--caption",
             caption,
             "--lyrics",
@@ -415,7 +416,7 @@ async def invoke_acemusic_generate(
             "nanovllm_4": "NanoVLLM 4-bit (FP16 TensorCore)",
             "transformers": "Transformers FP16 (An toàn)",
         }.get(mode, mode)
-        job["logs"].append(f"▶️ [{time.strftime('%H:%M:%S')}] Khởi chạy ACE Music V1 Flash ({label}, staged Low-VRAM)...")
+        job["logs"].append(f"▶️ [{time.strftime('%H:%M:%S')}] Khởi chạy ACE Music V1 Flash ({label}, staged 30s-window)...")
         cmd = build_cmd(mode)
         rc, tail = await run_subprocess_streaming(cmd, cwd=REPO_DIR, env=env, log_list=job["logs"], progress_cb=_progress_cb)
         last_tail = tail
@@ -433,8 +434,9 @@ async def invoke_acemusic_generate(
             if wav_path is not None:
                 return wav_path
         if attempt_idx + 1 < len(modes_to_try):
+            reason = " | ".join(ln.strip() for ln in tail.splitlines()[-4:] if ln.strip())[-280:]
             job["logs"].append(
-                f"⚠️ {label} gặp lỗi (code {rc}) → tự động chuyển sang dự phòng Transformers FP16..."
+                f"⚠️ {label} lỗi (code {rc}: {reason}) → tự động chuyển sang Transformers FP16..."
             )
             free_memory()
 
@@ -733,7 +735,40 @@ def api_job(job_id: str) -> JSONResponse:
 
 @app.get("/api/history")
 def api_history() -> JSONResponse:
-    return JSONResponse({"items": load_history()})
+    items = load_history()
+    known = {x.get("id") for x in items}
+    # Tự động nhận diện các bản nhạc score.abc đã chép xong trước đó (kể cả khi bước sinh nhạc lỗi)
+    if OUT_DIR.exists():
+        for d in sorted(OUT_DIR.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+            if not d.is_dir() or d.name in known:
+                continue
+            abc_file = d / "score.abc"
+            if abc_file.is_file():
+                dur = 0.0
+                ss_json = d / "sheetsage2_result.json"
+                if ss_json.is_file():
+                    try:
+                        dur = float(json.loads(ss_json.read_text(encoding="utf-8")).get("seconds") or 0.0)
+                    except Exception:
+                        pass
+                items.append(
+                    {
+                        "id": d.name,
+                        "kind": "cover",
+                        "created_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(abc_file.stat().st_mtime)),
+                        "title": f"Bản nhạc ABC đã chép ({d.name})",
+                        "duration": round(dur, 1),
+                        "source_duration": round(dur, 1),
+                        "elapsed": 0.0,
+                        "has_abc": True,
+                        "files": {
+                            "mp3": f"/files/{d.name}/cover_320k.mp3" if (d / "cover_320k.mp3").is_file() else "",
+                            "wav": f"/files/{d.name}/cover_48k.wav" if (d / "cover_48k.wav").is_file() else "",
+                            "abc": f"/files/{d.name}/score.abc",
+                        },
+                    }
+                )
+    return JSONResponse({"items": items})
 
 
 @app.get("/api/abc/{job_id}")
