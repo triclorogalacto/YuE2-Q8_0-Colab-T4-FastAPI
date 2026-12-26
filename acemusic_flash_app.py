@@ -312,6 +312,23 @@ def validate_audio_file(path: Path) -> float:
     return probe_audio_duration(path)
 
 
+def _extract_voice_name(line: str) -> Optional[str]:
+    s = line.strip()
+    m = re.match(r"^\[?V:\s*([^\s\]]+)", s, re.I)
+    return m.group(1).strip().lower() if m else None
+
+
+def _abc_bar_rest_token(abc_text: str) -> str:
+    """Tính ký hiệu nghỉ tròn ô nhịp (vd z8 cho M:4/4 L:1/8)."""
+    m_m = re.search(r"^M:\s*(\d+)/(\d+)\s*$", abc_text, re.M)
+    m_num, m_den = (int(m_m.group(1)), int(m_m.group(2))) if m_m else (4, 4)
+    m_l = re.search(r"^L:\s*(\d+)/(\d+)\s*$", abc_text, re.M)
+    l_num, l_den = (int(m_l.group(1)), int(m_l.group(2))) if m_l else (1, 8)
+    units = int(round((m_num / max(1, m_den)) / (l_num / max(1, l_den))))
+    units = max(1, units)
+    return f"z{units}" if units > 1 else "z"
+
+
 def parse_abc_info(abc_text: str) -> Dict[str, Any]:
     bpm = 100.0
     m_q = re.search(r"^Q:\s*(?:(\d+)/(\d+)\s*=\s*)?(\d+(?:\.\d+)?)\s*$", abc_text, re.M)
@@ -327,29 +344,33 @@ def parse_abc_info(abc_text: str) -> Dict[str, Any]:
         key = m_k.group(1).strip()
     sec_per_bar = beats * (60.0 / max(30.0, bpm))
 
-    # Tách header và các dòng nhạc theo từng voice (V:1 là vocal)
     lines = abc_text.splitlines()
     v1_bars: List[str] = []
-    cur_voice = "1"
+    cur_voice = "vocal"
     in_body = False
     for ln in lines:
         s = ln.strip()
-        if not s:
+        if not s or s.startswith("%"):
+            continue
+        vname = _extract_voice_name(s)
+        if vname is not None:
+            cur_voice = vname
+            # Trường hợp inline [V:Vocal] note1 | note2 |
+            if s.startswith("[V:") and "]" in s:
+                rest = s.split("]", 1)[1].strip()
+                if in_body and cur_voice in ("1", "vocal") and "|" in rest:
+                    v1_bars.extend([b.strip() for b in rest.split("|") if b.strip()])
             continue
         if re.match(r"^[A-Za-z]:", s):
             if s.startswith("K:"):
                 in_body = True
-            elif s.startswith("V:"):
-                cur_voice = s[2:].strip().split()[0]
             continue
-        if in_body and cur_voice == "1" and "|" in s:
+        if in_body and cur_voice in ("1", "vocal") and "|" in s:
             parts = [b.strip() for b in s.split("|") if b.strip()]
             v1_bars.extend(parts)
 
-    # Đếm số ô nhịp nghỉ đầu bài (Intro không lời) ở V:1
     leading_rest_bars = 0
     for bar in v1_bars:
-        # Bỏ ký hiệu hợp âm "...", kiểm tra xem ô nhịp chỉ chứa nghỉ z/Z/x và ký tự nhịp
         no_chords = re.sub(r'"[^"]*"', "", bar)
         if re.fullmatch(r"[\szZxX0-9/:\[\]\(\)\-\s]+", no_chords) and not re.search(r"[a-gA-G]", no_chords):
             leading_rest_bars += 1
@@ -371,12 +392,14 @@ def process_abc_for_cover(
     abc_text: str,
     *,
     strip_chords: bool = False,
+    strip_ins: bool = False,
     target_duration: Optional[float] = None,
     source_duration: float = 0.0,
 ) -> Tuple[str, Dict[str, Any]]:
-    """Tùy chọn bỏ hợp âm (để Flash tự phối khí tự do hơn) và cắt ABC đúng số ô nhịp khi test thời lượng ngắn."""
+    """Cắt ABC khớp thời lượng, tùy chọn xóa bè nhạc cụ V:Ins (thay bằng nghỉ) và bỏ hợp âm để AI tuân style."""
     info = parse_abc_info(abc_text)
     out_text = abc_text
+    rest_tok = _abc_bar_rest_token(abc_text)
 
     # 1. Cắt ABC đúng số ô nhịp nếu người dùng chọn test thời lượng ngắn hơn bài gốc (>= 15s ngắn hơn)
     if (
@@ -391,29 +414,38 @@ def process_abc_for_cover(
             lines = out_text.splitlines()
             new_lines: List[str] = []
             bars_by_voice: Dict[str, int] = {}
-            cur_voice = "1"
+            cur_voice = "vocal"
             in_body = False
             for ln in lines:
                 s = ln.strip()
-                if not s or re.match(r"^[A-Za-z]:", s) or s.startswith("%"):
-                    if s.startswith("K:"):
-                        in_body = True
-                    elif s.startswith("V:"):
-                        cur_voice = s[2:].strip().split()[0]
+                vname = _extract_voice_name(s)
+                if vname is not None and not (s.startswith("[V:") and "]" in s and "|" in s.split("]", 1)[1]):
+                    cur_voice = vname
                     new_lines.append(ln)
                     continue
-                if in_body and "|" in s:
+                if not s or (re.match(r"^[A-Za-z]:", s) and vname is None) or s.startswith("%"):
+                    if s.startswith("K:"):
+                        in_body = True
+                    new_lines.append(ln)
+                    continue
+                prefix = ""
+                body = ln
+                if vname is not None and s.startswith("[V:") and "]" in s:
+                    cur_voice = vname
+                    idx_r = ln.index("]") + 1
+                    prefix = ln[:idx_r] + " "
+                    body = ln[idx_r:]
+                if in_body and "|" in body:
                     seen = bars_by_voice.get(cur_voice, 0)
                     if seen >= keep_bars:
                         continue
-                    # Giữ các ô nhịp còn lại trong giới hạn keep_bars
-                    segs = [seg for seg in s.split("|") if seg.strip()]
+                    segs = [seg for seg in body.split("|") if seg.strip()]
                     need = keep_bars - seen
                     if len(segs) <= need:
                         new_lines.append(ln)
                         bars_by_voice[cur_voice] = seen + len(segs)
                     else:
-                        trimmed = "|".join(segs[:need]) + "|]"
+                        trimmed = prefix + "|".join(segs[:need]) + "|]"
                         new_lines.append(trimmed)
                         bars_by_voice[cur_voice] = keep_bars
                 else:
@@ -421,7 +453,43 @@ def process_abc_for_cover(
             out_text = "\n".join(new_lines)
             info["trimmed_bars"] = keep_bars
 
-    # 2. Bỏ ký hiệu hợp âm "..." nếu người dùng chọn "Chỉ giữ giai điệu (Phối mới hay hơn)"
+    # 2. Xóa nốt trong bè nhạc cụ V:Ins (thay bằng ô nghỉ z chuẩn nhịp) để V1 Flash tuân 100% style bạn chọn
+    if strip_ins:
+        cleaned_lines = []
+        in_body = False
+        cur_voice = "vocal"
+        for ln in out_text.splitlines():
+            s = ln.strip()
+            vname = _extract_voice_name(s)
+            if vname is not None and not (s.startswith("[V:") and "]" in s and "|" in s.split("]", 1)[1]):
+                cur_voice = vname
+                cleaned_lines.append(ln)
+                continue
+            if s.startswith("K:"):
+                in_body = True
+                cleaned_lines.append(ln)
+                continue
+            prefix = ""
+            body = ln
+            if vname is not None and s.startswith("[V:") and "]" in s:
+                cur_voice = vname
+                idx_r = ln.index("]") + 1
+                prefix = ln[:idx_r] + " "
+                body = ln[idx_r:]
+            if in_body and cur_voice in ("ins", "2", "instrumental") and "|" in body:
+                # Giữ nguyên số lượng ô nhịp & vạch nhịp cuối, thay nốt nhạc cụ bằng nghỉ z
+                end_bar = "|]" if body.rstrip().endswith("|]") else "||" if body.rstrip().endswith("||") else "|"
+                n_bars = len([seg for seg in body.replace("|]", "|").replace("||", "|").split("|") if seg.strip()])
+                if n_bars > 0:
+                    cleaned_lines.append(prefix + " | ".join([rest_tok] * n_bars) + " " + end_bar)
+                else:
+                    cleaned_lines.append(ln)
+            else:
+                cleaned_lines.append(ln)
+        out_text = "\n".join(cleaned_lines)
+        info["ins_stripped"] = True
+
+    # 3. Bỏ ký hiệu hợp âm "..." nếu chọn phối mới tự do
     if strip_chords:
         cleaned_lines = []
         in_body = False
@@ -827,6 +895,7 @@ async def run_music_job(job_id: str, params: Dict[str, Any]) -> None:
             proc_abc, abc_info = process_abc_for_cover(
                 abc_text,
                 strip_chords=melody_only,
+                strip_ins=melody_only,
                 target_duration=target_dur,
                 source_duration=detected_dur,
             )
@@ -841,8 +910,10 @@ async def run_music_job(job_id: str, params: Dict[str, Any]) -> None:
             )
             if abc_info.get("trimmed_bars"):
                 notes_str += f" → đã cắt gọn còn {abc_info['trimmed_bars']} ô nhịp khớp {int(target_dur or 0)}s"
+            if abc_info.get("ins_stripped"):
+                notes_str += " · đã xóa bè nhạc cụ V:Ins"
             if abc_info.get("chords_stripped"):
-                notes_str += " · đã bỏ hợp âm cứng để AI phối khí tự do hơn"
+                notes_str += " · bỏ hợp âm cứng để AI tuân style hơn"
             job["logs"].append(notes_str)
             if add_intro:
                 job["logs"].append("💡 Tự động chèn thẻ [Intro] đầu lời để không hát đè lên đoạn nhạc dạo đầu!")
@@ -1155,3 +1226,683 @@ def api_delete_history(job_id: str) -> JSONResponse:
     save_history(hist)
     shutil.rmtree(OUT_DIR / Path(job_id).name, ignore_errors=True)
     return JSONResponse({"ok": True})
+
+
+# ============================================================
+# ✂️ SMART AUTO-SEGMENT COVER ENGINE (Demucs + VAD Silence + Whisper + V1 Flash per-segment + Beat Assembly)
+# ============================================================
+SEG_PROJECTS_DIR = OUT_DIR / "seg_projects"
+SEG_PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _fmt_mmss(sec: float) -> str:
+    s = max(0, int(round(sec)))
+    return f"{s // 60}:{s % 60:02d}"
+
+
+def detect_vocal_segments(
+    vocals_wav: Path,
+    *,
+    min_section_sec: float = 18.0,
+    max_section_sec: float = 54.0,
+    major_pause_sec: float = 2.0,
+) -> Tuple[List[Dict[str, Any]], float]:
+    """Tự động chia bài hát theo khoảng nghỉ tự nhiên của giọng ca sĩ — 0% cắt ngang giữa câu."""
+    import numpy as np
+    import soundfile as sf
+
+    data, sr = sf.read(str(vocals_wav), always_2d=True)
+    mono = data.mean(axis=1).astype(np.float32)
+    total_dur = float(len(mono)) / float(sr) if sr > 0 else 0.0
+    if len(mono) < sr:
+        return [{"idx": 1, "start": 0.0, "end": round(total_dur, 2), "duration": round(total_dur, 2)}], total_dur
+
+    hop = max(1, int(0.02 * sr))  # 20ms frame
+    n_frames = len(mono) // hop
+    frames = mono[: n_frames * hop].reshape(n_frames, hop)
+    rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
+    peak_ref = float(np.percentile(rms, 98))
+    # Ngưỡng giọng hát: -32dB so với đỉnh 98th percentile
+    thresh = max(1e-4, peak_ref * (10.0 ** (-32.0 / 20.0)))
+    active = rms >= thresh
+
+    # 1. Tìm các vùng có giọng hát (raw spans)
+    raw_spans: List[List[float]] = []
+    in_seg = False
+    s0 = 0
+    for i, a in enumerate(active):
+        if a and not in_seg:
+            in_seg = True
+            s0 = i
+        elif not a and in_seg:
+            in_seg = False
+            raw_spans.append([s0 * 0.02, i * 0.02])
+    if in_seg:
+        raw_spans.append([s0 * 0.02, n_frames * 0.02])
+
+    # 2. Lọc nhiễu quá ngắn (<0.18s) và nối các nhịp lấy hơi nhỏ (<0.65s) thành từng câu/cụm hát liền mạch
+    phrases: List[List[float]] = []
+    for st, en in raw_spans:
+        if en - st < 0.18:
+            continue
+        if phrases and st - phrases[-1][1] < 0.65:
+            phrases[-1][1] = en
+        else:
+            phrases.append([st, en])
+    phrases = [p for p in phrases if p[1] - p[0] >= 0.35]
+
+    if not phrases:
+        return [{"idx": 1, "start": 0.0, "end": round(total_dur, 2), "duration": round(total_dur, 2)}], total_dur
+
+    # 3. Gom các câu hát thành đoạn tự nhiên (18–54s), chỉ ngắt tại khoảng nghỉ lớn nhất giữa các câu
+    def split_group(group: List[List[float]]) -> List[List[List[float]]]:
+        if len(group) <= 1 or (group[-1][1] - group[0][0]) <= max_section_sec:
+            return [group]
+        # Tìm khoảng nghỉ lớn nhất nằm gần phần giữa (25%..75% thời lượng nhóm) để chia cân & không cắt ngang câu
+        g_start, g_end = group[0][0], group[-1][1]
+        g_dur = g_end - g_start
+        best_k = -1
+        best_score = -1e9
+        for k in range(len(group) - 1):
+            gap = group[k + 1][0] - group[k][1]
+            left_dur = group[k][1] - g_start
+            right_dur = g_end - group[k + 1][0]
+            if left_dur < 8.0 or right_dur < 8.0:
+                continue
+            balance = 1.0 - abs(left_dur - right_dur) / max(1.0, g_dur)
+            score = gap * 3.0 + balance * 1.5
+            if score > best_score:
+                best_score = score
+                best_k = k
+        if best_k == -1:
+            best_k = len(group) // 2 - 1
+        return split_group(group[: best_k + 1]) + split_group(group[best_k + 1 :])
+
+    # Trước hết tách mạnh tại các đoạn nghỉ nhạc dạo lớn (>= major_pause_sec) nếu cụm hiện tại đã >= min_section_sec
+    coarse_groups: List[List[List[float]]] = [[phrases[0]]]
+    for ph in phrases[1:]:
+        cur_grp = coarse_groups[-1]
+        gap = ph[0] - cur_grp[-1][1]
+        cur_dur = cur_grp[-1][1] - cur_grp[0][0]
+        if gap >= major_pause_sec and cur_dur >= min_section_sec:
+            coarse_groups.append([ph])
+        else:
+            cur_grp.append(ph)
+
+    # Tiếp tục tách các cụm quá dài (> max_section_sec) tại khoảng nghỉ lớn nhất bên trong
+    final_groups: List[List[List[float]]] = []
+    for grp in coarse_groups:
+        final_groups.extend(split_group(grp))
+
+    # Gộp cụm quá ngắn (< 10s) vào cụm lân cận gần nhất (nếu tổng <= max_section_sec + 10)
+    merged_groups: List[List[List[float]]] = []
+    for grp in final_groups:
+        dur = grp[-1][1] - grp[0][0]
+        if merged_groups and dur < 10.0 and (grp[-1][1] - merged_groups[-1][0][0]) <= max_section_sec + 10.0:
+            merged_groups[-1].extend(grp)
+        else:
+            merged_groups.append(grp)
+
+    # 4. Tạo mốc [start, end] có đệm nhẹ (0.35s đầu, 0.55s cuối) và khóa không chồng lấn giữa các đoạn
+    segments: List[Dict[str, Any]] = []
+    for idx, grp in enumerate(merged_groups):
+        raw_s = grp[0][0]
+        raw_e = grp[-1][1]
+        prev_e = merged_groups[idx - 1][-1][1] if idx > 0 else 0.0
+        next_s = merged_groups[idx + 1][0][0] if idx + 1 < len(merged_groups) else total_dur
+
+        pad_s = max(0.0, raw_s - 0.35)
+        if idx > 0:
+            mid_prev = (prev_e + raw_s) * 0.5
+            pad_s = max(pad_s, mid_prev)
+        pad_e = min(total_dur, raw_e + 0.55)
+        if idx + 1 < len(merged_groups):
+            mid_next = (raw_e + next_s) * 0.5
+            pad_e = min(pad_e, mid_next)
+
+        segments.append(
+            {
+                "idx": idx + 1,
+                "start": round(pad_s, 2),
+                "end": round(pad_e, 2),
+                "duration": round(max(1.0, pad_e - pad_s), 2),
+                "phrase_count": len(grp),
+                "time_label": f"{_fmt_mmss(pad_s)}–{_fmt_mmss(pad_e)}",
+                "orig_lines": [],
+                "vi_lyrics": "",
+                "status": "pending",
+                "has_abc": False,
+                "gen_mp3": "",
+                "gen_wav": "",
+            }
+        )
+    return segments, round(total_dur, 2)
+
+
+async def run_whisper_on_vocals(vocals_wav: Path, out_json: Path, log_list: List[str]) -> List[Dict[str, Any]]:
+    """Chạy faster-whisper trong subprocess riêng (tự xả 100% VRAM) để hiện lời gốc theo mốc giây."""
+    helper = (
+        "import json, sys\n"
+        "from faster_whisper import WhisperModel\n"
+        "import torch\n"
+        "dev = 'cuda' if torch.cuda.is_available() else 'cpu'\n"
+        "ct = 'float16' if dev == 'cuda' else 'int8'\n"
+        "m = WhisperModel('small', device=dev, compute_type=ct)\n"
+        "segs, info = m.transcribe(sys.argv[1], vad_filter=True, beam_size=3)\n"
+        "out = {'language': info.language, 'lines': [{'start': round(s.start, 2), 'end': round(s.end, 2), 'text': s.text.strip()} for s in segs if s.text.strip()]}\n"
+        "open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=False, indent=2))\n"
+    )
+    proc = await asyncio.create_subprocess_exec(
+        "python3",
+        "-c",
+        helper,
+        str(vocals_wav),
+        str(out_json),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+    out_b, _ = await proc.communicate()
+    if proc.returncode != 0 or not out_json.is_file():
+        tail = (out_b or b"").decode("utf-8", errors="replace")[-400:]
+        log_list.append(f"⚠️ Whisper không chạy được ({tail.strip()[:160]}) — vẫn chia đoạn chuẩn theo khoảng lặng vocal!")
+        return []
+    try:
+        data = json.loads(out_json.read_text(encoding="utf-8"))
+        lines = data.get("lines") or []
+        log_list.append(f"📝 Whisper nhận diện {len(lines)} câu gốc (ngôn ngữ: {data.get('language', '?')}) — đã xả VRAM!")
+        return lines
+    except Exception:
+        return []
+
+
+def load_seg_project(pid: str) -> Dict[str, Any]:
+    p = SEG_PROJECTS_DIR / Path(pid).name / "project.json"
+    if not p.is_file():
+        raise HTTPException(status_code=404, detail="Không tìm thấy dự án chia đoạn.")
+    return json.loads(p.read_text(encoding="utf-8"))
+
+
+def save_seg_project(pid: str, data: Dict[str, Any]) -> None:
+    p = SEG_PROJECTS_DIR / Path(pid).name / "project.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+async def run_analyze_segments_job(job_id: str, params: Dict[str, Any]) -> None:
+    job = JOBS[job_id]
+    started = time.time()
+    pid = f"proj_{job_id}"
+    proj_dir = SEG_PROJECTS_DIR / pid
+    proj_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        src_path = Path(params["src_path"])
+        title = params.get("title") or src_path.name
+        max_sec = float(params.get("max_sec", 52.0))
+
+        # 1. Demucs tách Beat gốc 100% + Vocal sạch
+        job["stage"] = "1/3 Tách Beat gốc & Vocal bằng Demucs..."
+        job["progress"] = 18
+        job["logs"].append(f"▶️ [{time.strftime('%H:%M:%S')}] Chạy Demucs tách Beat gốc & Vocal sạch...")
+        sep_dir = proj_dir / "demucs_tmp"
+        p1 = await asyncio.create_subprocess_exec(
+            "python3", "-m", "demucs.separate",
+            "-n", "htdemucs", "--two-stems=vocals",
+            "-o", str(sep_dir), str(src_path),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        )
+        out1, _ = await p1.communicate()
+        if p1.returncode != 0:
+            raise RuntimeError(f"Demucs lỗi (code {p1.returncode}):\n{(out1 or b'').decode('utf-8', 'replace')[-1000:]}")
+
+        stem_dirs = list((sep_dir / "htdemucs").glob("*"))
+        if not stem_dirs:
+            raise RuntimeError("Không tìm thấy thư mục output của Demucs.")
+        beat_wav = proj_dir / "beat.wav"
+        vocals_wav = proj_dir / "vocals.wav"
+        shutil.move(str(stem_dirs[0] / "no_vocals.wav"), str(beat_wav))
+        shutil.move(str(stem_dirs[0] / "vocals.wav"), str(vocals_wav))
+        shutil.rmtree(sep_dir, ignore_errors=True)
+        shutil.copy2(src_path, proj_dir / f"orig{src_path.suffix.lower() or '.mp3'}")
+        await asyncio.to_thread(convert_wav_to_mp3, beat_wav, proj_dir / "beat.mp3")
+        job["logs"].append("✅ Đã tách xong Beat gốc 100% & Vocal — đã xả VRAM Demucs!")
+
+        # 2. Tự động chia đoạn theo khoảng lặng tự nhiên (0% cắt ngang câu)
+        job["stage"] = "2/3 Tìm khoảng nghỉ tự nhiên & cắt đoạn nghe thử..."
+        job["progress"] = 52
+        segments, total_dur = await asyncio.to_thread(
+            detect_vocal_segments, vocals_wav, min_section_sec=16.0, max_section_sec=max_sec
+        )
+        job["logs"].append(f"✂️ Đã tự chia bài ({total_dur}s) thành {len(segments)} đoạn hát tự nhiên (0% cắt ngang câu)!")
+
+        # Cắt clip audio cho từng đoạn (WAV để SheetSage2 đọc chuẩn, MP3 nhẹ để điện thoại bấm nghe thử ngay)
+        for seg in segments:
+            idx = seg["idx"]
+            st, dur = seg["start"], seg["duration"]
+            seg_wav = proj_dir / f"seg_{idx:02d}_orig.wav"
+            seg_mp3 = proj_dir / f"seg_{idx:02d}_orig.mp3"
+            subprocess.run(
+                ["ffmpeg", "-y", "-ss", str(st), "-t", str(dur), "-i", str(src_path), "-ar", "44100", "-ac", "2", str(seg_wav)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+            )
+            subprocess.run(
+                ["ffmpeg", "-y", "-i", str(seg_wav), "-b:a", "128k", str(seg_mp3)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+            )
+            seg["orig_mp3"] = f"/files/seg_projects/{pid}/seg_{idx:02d}_orig.mp3"
+
+        # 3. Whisper nhận diện lời gốc theo mốc giây để người dùng nhìn thấy ngay từng đoạn gồm câu nào
+        job["stage"] = "3/3 Nhận diện lời gốc từng đoạn bằng Whisper..."
+        job["progress"] = 76
+        w_lines = await run_whisper_on_vocals(vocals_wav, proj_dir / "whisper.json", job["logs"])
+        for wl in w_lines:
+            mid_t = (wl["start"] + wl["end"]) * 0.5
+            for seg in segments:
+                if seg["start"] - 0.5 <= mid_t <= seg["end"] + 0.5:
+                    seg["orig_lines"].append(f"[{_fmt_mmss(wl['start'])}] {wl['text']}")
+                    break
+
+        proj = {
+            "id": pid,
+            "title": title,
+            "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "duration": total_dur,
+            "beat_mp3": f"/files/seg_projects/{pid}/beat.mp3",
+            "segments": segments,
+        }
+        save_seg_project(pid, proj)
+        elapsed = round(time.time() - started, 1)
+        job["logs"].append(f"🎉 Phân tích & chia {len(segments)} đoạn hoàn tất trong {elapsed}s!")
+        job["result"] = proj
+        job["progress"] = 100
+        job["stage"] = "✅ Đã chia đoạn xong!"
+        job["status"] = "done"
+    except Exception as e:
+        job["status"] = "error"
+        job["error"] = str(e)
+        job["logs"].append(f"❌ Lỗi: {e}")
+    finally:
+        free_memory()
+        job["logs"].append("🧹 Đã xả sạch RAM & VRAM!")
+
+
+async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
+    job = JOBS[job_id]
+    started = time.time()
+    pid = Path(params["project_id"]).name
+    seg_idx = int(params["seg_idx"])
+    proj_dir = SEG_PROJECTS_DIR / pid
+
+    try:
+        proj = load_seg_project(pid)
+        seg = next((s for s in proj["segments"] if s["idx"] == seg_idx), None)
+        if seg is None:
+            raise RuntimeError(f"Không tìm thấy Đoạn {seg_idx}.")
+        lyrics = (params.get("lyrics") or "").strip()
+        if not lyrics:
+            raise RuntimeError(f"Hãy nhập lời tiếng Việt cho Đoạn {seg_idx}!")
+
+        seg_orig_wav = proj_dir / f"seg_{seg_idx:02d}_orig.wav"
+        seg_raw_abc = proj_dir / f"seg_{seg_idx:02d}_raw.abc"
+        seg_work_dir = proj_dir / f"seg_{seg_idx:02d}_work"
+        seg_work_dir.mkdir(parents=True, exist_ok=True)
+
+        # 1. SheetSage2 chép giai điệu cho riêng đoạn 30-55s này (cache lại để tạo lại tốn 0s!)
+        if seg_raw_abc.is_file() and seg_raw_abc.stat().st_size > 20:
+            abc_raw = seg_raw_abc.read_text(encoding="utf-8")
+            job["logs"].append(f"♻️ Dùng lại bản nhạc ABC đã chép cho Đoạn {seg_idx} (0s chờ SheetSage2)!")
+            job["progress"] = 35
+        else:
+            job["stage"] = f"1/3 SheetSage2 chép giai điệu Đoạn {seg_idx} ({seg['duration']}s)..."
+            job["progress"] = 15
+            _, abc_raw, _ = await run_sheetsage2_transcribe(seg_orig_wav, seg_work_dir, False, job)
+            seg_raw_abc.write_text(abc_raw, encoding="utf-8")
+            seg["has_abc"] = True
+
+        # Xóa bè nhạc cụ V:Ins (bắt buộc để AI tuân style!) + tùy chọn giữ/bỏ hợp âm
+        strip_chords = bool(params.get("strip_chords", True))
+        proc_abc, abc_info = process_abc_for_cover(
+            abc_raw,
+            strip_chords=strip_chords,
+            strip_ins=True,
+        )
+        score_path = seg_work_dir / "score.abc"
+        score_path.write_text(proc_abc, encoding="utf-8")
+        job["logs"].append(
+            f"🎼 Đoạn {seg_idx} [{seg['time_label']} · {seg['duration']}s]: "
+            f"Tone={abc_info['key'] or '?'} · BPM={abc_info['bpm']} · đã xóa bè V:Ins để tuân style"
+        )
+
+        # 2. Chạy ACE Music V1 Flash cho đúng đoạn ngắn này (~1.5–2 phút!)
+        job["stage"] = f"2/3 ACE Music V1 Flash đang hát Đoạn {seg_idx} ({seg['duration']}s)..."
+        job["progress"] = 42
+        caption = format_caption(params["style_preset"], params.get("custom_prompt", ""), is_vietnamese=True)
+        seed_raw = str(params.get("seed_choice", "random"))
+        seed_val = int(seed_raw) if seed_raw != "random" and seed_raw.lstrip("-").isdigit() else None
+
+        wav_src, _ = await invoke_acemusic_generate(
+            job_dir=seg_work_dir,
+            caption=caption,
+            lyrics=normalize_lyrics_text(lyrics, add_intro_tag=False),
+            duration=float(seg["duration"]),
+            seed=seed_val,
+            score_path=score_path,
+            use_abc=False,
+            lm_mode=str(params.get("lm_mode", "transformers_bf16")),
+            dit_steps=int(params.get("dit_steps", 32)),
+            sampler=str(params.get("sampler", "ab3")),
+            hissy_strength=float(params.get("hissyfilter", 1.0)),
+            score_octaves=int(params.get("score_octaves", 0)),
+            lock_caption=True,
+            job=job,
+        )
+
+        # 3. Lưu WAV 48kHz & MP3 320k cho đoạn này
+        job["stage"] = f"3/3 Lưu Đoạn {seg_idx} (48kHz)..."
+        job["progress"] = 94
+        out_wav = proj_dir / f"seg_{seg_idx:02d}_gen.wav"
+        out_mp3 = proj_dir / f"seg_{seg_idx:02d}_gen.mp3"
+        shutil.copy2(wav_src, out_wav)
+        await asyncio.to_thread(convert_wav_to_mp3, out_wav, out_mp3)
+        shutil.rmtree(seg_work_dir / "flash_runs", ignore_errors=True)
+
+        # Cập nhật project.json
+        proj = load_seg_project(pid)
+        for s in proj["segments"]:
+            if s["idx"] == seg_idx:
+                s["vi_lyrics"] = lyrics
+                s["status"] = "done"
+                s["has_abc"] = True
+                s["gen_mp3"] = f"/files/seg_projects/{pid}/seg_{seg_idx:02d}_gen.mp3"
+                s["gen_wav"] = str(out_wav)
+                s["gen_duration"] = probe_audio_duration(out_mp3)
+                break
+        save_seg_project(pid, proj)
+
+        elapsed = round(time.time() - started, 1)
+        job["logs"].append(f"🎉 Đoạn {seg_idx} hoàn tất trong {elapsed}s! Bấm ▶️ để nghe thử ngay.")
+        job["result"] = proj
+        job["progress"] = 100
+        job["stage"] = f"✅ Xong Đoạn {seg_idx}!"
+        job["status"] = "done"
+    except Exception as e:
+        job["status"] = "error"
+        job["error"] = str(e)
+        job["logs"].append(f"❌ Lỗi Đoạn {seg_idx}: {e}")
+    finally:
+        free_memory()
+        job["logs"].append("🧹 Đã xả sạch RAM & VRAM!")
+
+
+async def run_assemble_segments_job(job_id: str, params: Dict[str, Any]) -> None:
+    job = JOBS[job_id]
+    started = time.time()
+    pid = Path(params["project_id"]).name
+    proj_dir = SEG_PROJECTS_DIR / pid
+    out_dir = OUT_DIR / job_id
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        proj = load_seg_project(pid)
+        done_segs = [
+            s for s in proj["segments"]
+            if s.get("status") == "done" and (proj_dir / f"seg_{s['idx']:02d}_gen.wav").is_file()
+        ]
+        if not done_segs:
+            raise RuntimeError("Chưa có đoạn nào được tạo xong! Hãy bấm tạo ít nhất 1 đoạn trước khi ghép.")
+
+        asm_mode = str(params.get("assemble_mode", "original_beat"))
+        vocal_db = float(params.get("vocal_db", 1.5))
+        beat_db = float(params.get("beat_db", -1.5))
+        beat_wav = proj_dir / "beat.wav"
+
+        out_wav = out_dir / "cover_48k.wav"
+        out_mp3 = out_dir / "cover_320k.mp3"
+
+        if asm_mode == "original_beat":
+            # 1. Tách vocal sạch từ tất cả các đoạn V1 Flash bằng 1 lệnh Demucs duy nhất
+            job["stage"] = f"1/2 Tách Vocal tiếng Việt từ {len(done_segs)} đoạn bằng Demucs..."
+            job["progress"] = 25
+            seg_wavs = [str(proj_dir / f"seg_{s['idx']:02d}_gen.wav") for s in done_segs]
+            sep_dir = out_dir / "demucs_segs"
+            job["logs"].append(f"▶️ [{time.strftime('%H:%M:%S')}] Tách Vocal sạch từ {len(done_segs)} đoạn V1 Flash...")
+            p1 = await asyncio.create_subprocess_exec(
+                "python3", "-m", "demucs.separate",
+                "-n", "htdemucs", "--two-stems=vocals",
+                "-o", str(sep_dir), *seg_wavs,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            )
+            out1, _ = await p1.communicate()
+            if p1.returncode != 0:
+                raise RuntimeError(f"Demucs tách vocal đoạn lỗi:\n{(out1 or b'').decode('utf-8', 'replace')[-900:]}")
+
+            # 2. Đặt từng vocal đúng mốc timestamp [start, end] lên Beat gốc 100% bằng ffmpeg
+            job["stage"] = "2/2 Ghép các đoạn Vocal vào Beat gốc 100% + Master Studio..."
+            job["progress"] = 70
+            cmd = ["ffmpeg", "-y", "-i", str(beat_wav)]
+            fc_parts = [f"[0:a]aformat=sample_rates=48000:channel_layouts=stereo,volume={beat_db}dB[beat]"]
+            v_labels = []
+            for i, s in enumerate(done_segs):
+                stem_name = f"seg_{s['idx']:02d}_gen"
+                v_wav = sep_dir / "htdemucs" / stem_name / "vocals.wav"
+                if not v_wav.is_file():
+                    raise RuntimeError(f"Không tìm thấy vocals.wav của Đoạn {s['idx']}.")
+                cmd += ["-i", str(v_wav)]
+                in_idx = i + 1
+                gen_d = probe_audio_duration(v_wav) or s["duration"]
+                orig_d = max(1.0, float(s["duration"]))
+                ratio = gen_d / orig_d
+                flt = ["aformat=sample_rates=48000:channel_layouts=stereo"]
+                # Chỉnh nhịp nhẹ (tối đa ±12%) để khớp khít khoảng [start, end] mà không méo giọng
+                if 0.88 <= ratio <= 1.12 and abs(ratio - 1.0) > 0.015:
+                    flt.append(f"atempo={ratio:.4f}")
+                flt.append(f"atrim=0:{orig_d:.3f}")
+                flt.append(f"afade=t=in:st=0:d=0.04,afade=t=out:st={max(0.0, orig_d - 0.08):.3f}:d=0.08")
+                delay_ms = max(0, int(round(float(s["start"]) * 1000.0)))
+                if delay_ms > 0:
+                    flt.append(f"adelay={delay_ms}|{delay_ms}")
+                lbl = f"v{i}"
+                fc_parts.append(f"[{in_idx}:a]{','.join(flt)}[{lbl}]")
+                v_labels.append(f"[{lbl}]")
+
+            if len(v_labels) == 1:
+                fc_parts.append(f"{v_labels[0]}anull[vsum]")
+            else:
+                fc_parts.append(f"{''.join(v_labels)}amix=inputs={len(v_labels)}:duration=longest:dropout_transition=0:normalize=0[vsum]")
+
+            # Studio vocal polish (sạch, ấm, hòa quyện beat gốc)
+            fc_parts.append(
+                "[vsum]highpass=f=100,equalizer=f=300:t=q:w=1.2:g=-2.0,"
+                "equalizer=f=3200:t=q:w=1.2:g=2.8,equalizer=f=7500:t=q:w=1.0:g=1.5,"
+                "acompressor=threshold=-16dB:ratio=2.8:attack=10:release=120,"
+                f"aecho=0.84:0.74:35|70:0.14|0.07,volume={vocal_db}dB[vfx]"
+            )
+            fc_parts.append(
+                "[beat][vfx]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.95[out]"
+            )
+            cmd += ["-filter_complex", ";".join(fc_parts), "-map", "[out]", str(out_wav)]
+            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            shutil.rmtree(sep_dir, ignore_errors=True)
+            if proc.returncode != 0:
+                raise RuntimeError(f"ffmpeg ghép Beat gốc lỗi:\n{proc.stdout.decode('utf-8', 'replace')[-900:]}")
+        else:
+            # Ghép liền bản phối mới của V1 Flash bằng crossfade 350ms
+            job["stage"] = f"Đang nối mượt {len(done_segs)} đoạn phối mới của V1 Flash..."
+            job["progress"] = 55
+            cmd = ["ffmpeg", "-y"]
+            for s in done_segs:
+                cmd += ["-i", str(proj_dir / f"seg_{s['idx']:02d}_gen.wav")]
+            if len(done_segs) == 1:
+                shutil.copy2(proj_dir / f"seg_{done_segs[0]['idx']:02d}_gen.wav", out_wav)
+            else:
+                fc_parts = []
+                cur = "[0:a]"
+                for i in range(1, len(done_segs)):
+                    nxt = f"[{i}:a]"
+                    out_lbl = "[out]" if i == len(done_segs) - 1 else f"[m{i}]"
+                    fc_parts.append(f"{cur}{nxt}acrossfade=d=0.35:c1=tri:c2=tri{out_lbl}")
+                    cur = out_lbl
+                cmd += ["-filter_complex", ";".join(fc_parts), "-map", "[out]", str(out_wav)]
+                proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                if proc.returncode != 0:
+                    raise RuntimeError(f"ffmpeg nối đoạn lỗi:\n{proc.stdout.decode('utf-8', 'replace')[-900:]}")
+
+        await asyncio.to_thread(convert_wav_to_mp3, out_wav, out_mp3)
+        out_dur = probe_audio_duration(out_mp3)
+        elapsed = round(time.time() - started, 1)
+
+        mode_lbl = "Beat gốc 100%" if asm_mode == "original_beat" else "Phối mới V1 Flash"
+        entry = {
+            "id": job_id,
+            "kind": "cover",
+            "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "title": f"{proj['title']} ({len(done_segs)} đoạn · {mode_lbl})",
+            "duration": out_dur,
+            "source_duration": proj["duration"],
+            "elapsed": elapsed,
+            "has_abc": False,
+            "files": {
+                "mp3": f"/files/{job_id}/cover_320k.mp3",
+                "wav": f"/files/{job_id}/cover_48k.wav",
+                "abc": "",
+            },
+        }
+        hist = load_history()
+        hist.insert(0, entry)
+        save_history(hist[:50])
+
+        job["logs"].append(f"🎉 Đã ghép hoàn chỉnh {len(done_segs)} đoạn ({mode_lbl}) trong {elapsed}s! Thời lượng: {out_dur}s")
+        job["result"] = entry
+        job["progress"] = 100
+        job["stage"] = "✅ Đã ghép hoàn chỉnh bài Cover!"
+        job["status"] = "done"
+    except Exception as e:
+        job["status"] = "error"
+        job["error"] = str(e)
+        job["logs"].append(f"❌ Lỗi ghép bài: {e}")
+    finally:
+        free_memory()
+        job["logs"].append("🧹 Đã xả sạch RAM & VRAM!")
+
+
+@app.post("/api/segments/analyze")
+async def api_segments_analyze(
+    src_path: str = Form(...),
+    title: str = Form(""),
+    max_sec: float = Form(52.0),
+) -> JSONResponse:
+    if not src_path or not Path(src_path).is_file():
+        raise HTTPException(status_code=400, detail="Chưa tải bài hát gốc lên!")
+    job_id = f"{time.strftime('%H%M%S')}_{uuid.uuid4().hex[:6]}"
+    JOBS[job_id] = {
+        "id": job_id,
+        "status": "running",
+        "stage": "Đang khởi tạo phân tích đoạn...",
+        "progress": 5,
+        "logs": [f"[{time.strftime('%H:%M:%S')}] Bắt đầu tách Beat/Vocal & tự chia đoạn thông minh..."],
+        "result": None,
+        "error": None,
+    }
+    asyncio.create_task(run_analyze_segments_job(job_id, {"src_path": src_path, "title": title, "max_sec": max_sec}))
+    return JSONResponse({"ok": True, "job_id": job_id})
+
+
+@app.get("/api/segments/projects")
+def api_segments_projects() -> JSONResponse:
+    projs = []
+    if SEG_PROJECTS_DIR.exists():
+        for d in sorted(SEG_PROJECTS_DIR.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+            pf = d / "project.json"
+            if pf.is_file():
+                try:
+                    p = json.loads(pf.read_text(encoding="utf-8"))
+                    done_n = sum(1 for s in p.get("segments", []) if s.get("status") == "done")
+                    projs.append(
+                        {
+                            "id": p["id"],
+                            "title": p.get("title", d.name),
+                            "created_at": p.get("created_at", ""),
+                            "duration": p.get("duration", 0),
+                            "seg_total": len(p.get("segments", [])),
+                            "seg_done": done_n,
+                        }
+                    )
+                except Exception:
+                    pass
+    return JSONResponse({"projects": projs})
+
+
+@app.get("/api/segments/project/{pid}")
+def api_segments_project(pid: str) -> JSONResponse:
+    return JSONResponse(load_seg_project(pid))
+
+
+@app.post("/api/segments/generate_one")
+async def api_segments_generate_one(
+    project_id: str = Form(...),
+    seg_idx: int = Form(...),
+    lyrics: str = Form(...),
+    style_preset: str = Form("vi_ballad_male"),
+    custom_prompt: str = Form(""),
+    strip_chords: str = Form("true"),
+    lm_mode: str = Form("transformers_bf16"),
+    dit_steps: int = Form(32),
+    sampler: str = Form("ab3"),
+    hissyfilter: float = Form(1.0),
+    score_octaves: int = Form(0),
+    seed_choice: str = Form("random"),
+) -> JSONResponse:
+    if not lyrics.strip():
+        raise HTTPException(status_code=400, detail=f"Hãy nhập lời tiếng Việt cho Đoạn {seg_idx}!")
+    job_id = f"{time.strftime('%H%M%S')}_{uuid.uuid4().hex[:6]}"
+    JOBS[job_id] = {
+        "id": job_id,
+        "status": "running",
+        "stage": f"Đang khởi tạo Đoạn {seg_idx}...",
+        "progress": 5,
+        "logs": [f"[{time.strftime('%H:%M:%S')}] Bắt đầu Cover Đoạn {seg_idx} (bỏ bè V:Ins · Hissyfilter 100%)..."],
+        "result": None,
+        "error": None,
+    }
+    params = {
+        "project_id": project_id,
+        "seg_idx": seg_idx,
+        "lyrics": lyrics,
+        "style_preset": style_preset,
+        "custom_prompt": custom_prompt,
+        "strip_chords": strip_chords.lower() == "true",
+        "lm_mode": lm_mode,
+        "dit_steps": max(12, min(50, int(dit_steps))),
+        "sampler": sampler if sampler in ("ab3", "midpoint", "euler") else "ab3",
+        "hissyfilter": max(0.0, min(1.0, float(hissyfilter))),
+        "score_octaves": max(-1, min(1, int(score_octaves))),
+        "seed_choice": seed_choice,
+    }
+    asyncio.create_task(run_generate_segment_job(job_id, params))
+    return JSONResponse({"ok": True, "job_id": job_id})
+
+
+@app.post("/api/segments/assemble")
+async def api_segments_assemble(
+    project_id: str = Form(...),
+    assemble_mode: str = Form("original_beat"),
+    vocal_db: float = Form(1.5),
+    beat_db: float = Form(-1.5),
+) -> JSONResponse:
+    job_id = f"{time.strftime('%H%M%S')}_{uuid.uuid4().hex[:6]}"
+    JOBS[job_id] = {
+        "id": job_id,
+        "status": "running",
+        "stage": "Đang chuẩn bị ghép các đoạn...",
+        "progress": 5,
+        "logs": [f"[{time.strftime('%H:%M:%S')}] Bắt đầu ghép bài hoàn chỉnh ({assemble_mode})..."],
+        "result": None,
+        "error": None,
+    }
+    asyncio.create_task(
+        run_assemble_segments_job(
+            job_id,
+            {"project_id": project_id, "assemble_mode": assemble_mode, "vocal_db": vocal_db, "beat_db": beat_db},
+        )
+    )
+    return JSONResponse({"ok": True, "job_id": job_id})
