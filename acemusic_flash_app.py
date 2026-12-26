@@ -403,12 +403,17 @@ def main():
                     len(session.state["music_tokens"]),
                     len(audio) / SAMPLE_RATE,
                 )
+                stop_reason = next(
+                    (ev.get("reason", "") for ev in reversed(session.events) if ev.get("event") == "stage_end" and ev.get("stage") == "music"),
+                    "",
+                )
                 res = {
                     "ok": True,
                     "session": str(session.directory),
                     "music_tokens": len(session.state["music_tokens"]),
                     "samples": len(audio),
                     "wav_gain": gain,
+                    "stop_reason": stop_reason,
                     "plan": session.state.get("plan") or {},
                 }
                 print("@@FLASH_RESULT@@" + json.dumps(res, ensure_ascii=False), flush=True)
@@ -426,12 +431,21 @@ if __name__ == "__main__":
 
 
 def ensure_t4_nanovllm_patched() -> None:
-    """Đảm bảo nanovllm/attention.py không hardcode tl.bfloat16 (an toàn tuyệt đối trên T4 SM 7.5 FP16)."""
+    """Vá T4 SM 7.5 FP16 cho nanovllm/attention.py và vá grace-buffer cho acemusic/lm/stages.py (chống cắt câu cuối mà không lặp câu đầu)."""
     attn_py = REPO_DIR / "acemusic" / "backend" / "pytorch" / "nanovllm" / "attention.py"
     if attn_py.is_file():
         s = attn_py.read_text(encoding="utf-8")
         if "(acc / l_i).to(tl.bfloat16)" in s:
             attn_py.write_text(s.replace("(acc / l_i).to(tl.bfloat16)", "(acc / l_i).to(o_ptr.dtype.element_ty)"), encoding="utf-8")
+
+    # Vá stages.py: giữ plan.duration = duration (không lặp câu đầu), nhưng cho phép music_limit dùng max_duration (+4s đệm ngầm chống cắt ngang câu cuối!)
+    stages_py = REPO_DIR / "acemusic" / "lm" / "stages.py"
+    if stages_py.is_file():
+        st = stages_py.read_text(encoding="utf-8")
+        old_line = 'state["music_limit"] = contract.code_generation_budget(o.get("duration") or maximum)'
+        new_line = 'state["music_limit"] = contract.code_generation_budget(maximum if o.get("max_duration") else (o.get("duration") or maximum))'
+        if old_line in st:
+            stages_py.write_text(st.replace(old_line, new_line, 1), encoding="utf-8")
 
 
 def ensure_daemon_script() -> Path:
@@ -1108,9 +1122,12 @@ async def invoke_acemusic_generate(
     )
     if duration is not None and duration >= 2.0:
         d_val = round(min(600.0, float(duration)), 1)
-        max_d_val = round(min(600.0, d_val + 2.0), 1)
-        max_toks = int(round(d_val * 25))
-        job["logs"].append(f"🔒 Khóa cứng thời lượng: {d_val:.1f}s (~{max_toks} token, không thể chạy tràn)")
+        max_d_val = round(min(600.0, d_val + 4.0), 1)
+        max_toks = int(round(max_d_val * 25))
+        job["logs"].append(
+            f"🔒 Nhịp kế hoạch: {d_val:.1f}s · trần an toàn ngầm: {max_d_val:.1f}s "
+            f"(+4s đệm chống cắt câu cuối, không làm lặp câu đầu · tối đa {max_toks} token)"
+        )
     else:
         d_val = None
         max_d_val = None
@@ -2067,7 +2084,7 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
         seed_raw = str(params.get("seed_choice", "random"))
         seed_val = int(seed_raw) if seed_raw != "random" and seed_raw.lstrip("-").isdigit() else None
 
-        wav_src, _ = await invoke_acemusic_generate(
+        wav_src, meta = await invoke_acemusic_generate(
             job_dir=seg_work_dir,
             caption=caption,
             lyrics=norm_lyrics,
@@ -2084,6 +2101,12 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
             sampling_preset=str(params.get("sampling_preset", "strict")),
             job=job,
         )
+
+        stop_reason = str((meta or {}).get("stop_reason") or "")
+        if stop_reason == "stop":
+            job["logs"].append("✅ LM tự dừng tự nhiên sau chữ cuối (stop — không bị cắt ngang)!")
+        elif stop_reason == "length":
+            job["logs"].append("⚠️ LM chạm trần an toàn (length) — nếu câu cuối vẫn thiếu chữ, hãy chọn Đệm đuôi +0.8s!")
 
         # 3. Lưu WAV 48kHz & MP3 320k cho đoạn này
         job["stage"] = f"3/3 Lưu Đoạn {seg_idx} (48kHz)..."
