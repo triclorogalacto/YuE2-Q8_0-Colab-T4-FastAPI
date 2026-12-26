@@ -356,26 +356,45 @@
               <div class="upload-sub" id="asmRefSub">Tự trích 15s hát rõ nhất làm mẫu cho Seed-VC</div>
             </div>
           </div>
-          <div class="grid2" id="asmSeedvcOpts">
-            <div>
-              <label for="asmSeedvcSteps">Độ mịn Seed-VC</label>
-              <select id="asmSeedvcSteps">
-                <option value="25">25 bước · Nhanh</option>
-                <option value="35" selected>35 bước · Chuẩn Studio</option>
-                <option value="50">50 bước · Rất mịn</option>
-              </select>
+          <div id="asmSeedvcOpts" style="display:flex;flex-direction:column;gap:8px;">
+            <div class="grid2">
+              <div>
+                <label for="asmOctaveLock">Khóa quãng tám (tránh cao/thấp)</label>
+                <select id="asmOctaveLock">
+                  <option value="true" selected>Bật · Khóa đúng quãng bài gốc</option>
+                  <option value="false">Tắt</option>
+                </select>
+              </div>
+              <div>
+                <label for="asmPitchSnap">Chỉnh phô theo tone bài</label>
+                <select id="asmPitchSnap">
+                  <option value="0.45" selected>Tự nhiên · 45% (Khuyên dùng)</option>
+                  <option value="0.75">Chặt · 75% (Auto-Tune rõ)</option>
+                  <option value="0">Tắt · 0%</option>
+                </select>
+              </div>
             </div>
-            <div>
-              <label for="asmSeedvcShift">Dịch tông Seed-VC</label>
-              <select id="asmSeedvcShift">
-                <option value="0" selected>0 bán cung (Giữ đúng tông)</option>
-                <option value="2">+2 bán cung</option>
-                <option value="4">+4 bán cung</option>
-                <option value="12">+12 (Nam → Nữ)</option>
-                <option value="-2">-2 bán cung</option>
-                <option value="-4">-4 bán cung</option>
-                <option value="-12">-12 (Nữ → Nam)</option>
-              </select>
+            <div class="grid2">
+              <div>
+                <label for="asmSeedvcSteps">Độ mịn Seed-VC</label>
+                <select id="asmSeedvcSteps">
+                  <option value="25">25 bước · Nhanh</option>
+                  <option value="35" selected>35 bước · Chuẩn Studio</option>
+                  <option value="50">50 bước · Rất mịn</option>
+                </select>
+              </div>
+              <div>
+                <label for="asmSeedvcShift">Dịch tông Seed-VC</label>
+                <select id="asmSeedvcShift">
+                  <option value="0" selected>0 bán cung (Giữ đúng tông)</option>
+                  <option value="2">+2 bán cung</option>
+                  <option value="4">+4 bán cung</option>
+                  <option value="12">+12 (Nam → Nữ)</option>
+                  <option value="-2">-2 bán cung</option>
+                  <option value="-4">-4 bán cung</option>
+                  <option value="-12">-12 (Nữ → Nam)</option>
+                </select>
+              </div>
             </div>
           </div>
           <button class="btn btn-green" id="btnAssemble" onclick="startAssemble()">🎧 Đồng nhất giọng & Ghép bài hoàn chỉnh (48kHz)</button>
@@ -765,7 +784,7 @@
     const customWrap = document.getElementById('asmCustomRefWrap');
     const optsWrap = document.getElementById('asmSeedvcOpts');
     if (customWrap) customWrap.style.display = (v === 'custom') ? 'block' : 'none';
-    if (optsWrap) optsWrap.style.display = (v === 'off') ? 'none' : 'grid';
+    if (optsWrap) optsWrap.style.display = (v === 'off') ? 'none' : 'flex';
   }
 
   function refreshSeedvcRefOptions(proj) {
@@ -1070,6 +1089,8 @@
     fd.append('seedvc_steps', document.getElementById('asmSeedvcSteps')?.value || '35');
     fd.append('seedvc_cfg', '0.7');
     fd.append('seedvc_shift', document.getElementById('asmSeedvcShift')?.value || '0');
+    fd.append('auto_octave_lock', document.getElementById('asmOctaveLock')?.value || 'true');
+    fd.append('pitch_snap', document.getElementById('asmPitchSnap')?.value || '0.45');
     try {
       const r = await fetch('/api/segments/assemble', { method: 'POST', body: fd });
       const d = await r.json();

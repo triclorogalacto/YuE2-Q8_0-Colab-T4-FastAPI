@@ -1803,10 +1803,11 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
         job["logs"].append("🧹 Đã xả sạch RAM & VRAM!")
 
 
-SEEDVC_BATCH_CODE = r'''"""Batch singing voice conversion using Plachtaa/seed-vc (loads models ONCE on GPU, saves via soundfile)."""
+SEEDVC_BATCH_CODE = r'''"""Batch singing voice conversion using Plachtaa/seed-vc with auto octave-lock & key-locked pitch correction."""
 import argparse
 import gc
 import json
+import math
 import os
 import sys
 import time
@@ -1816,14 +1817,64 @@ from pathlib import Path
 warnings.simplefilter("ignore")
 
 
+def snap_f0_to_scale(f0_np, allowed_pcs, strength=0.45):
+    """Chỉnh phô mượt theo đúng âm giai bài hát trên đường F0 (giữ nguyên độ rung vibrato & luyến láy tiếng Việt)."""
+    import numpy as np
+
+    if strength <= 0.01 or not allowed_pcs:
+        return f0_np, 0.0
+
+    f0 = np.asarray(f0_np, dtype=np.float64).copy()
+    voiced = f0 > 45.0
+    if int(np.sum(voiced)) < 10:
+        return f0_np, 0.0
+
+    pcs = np.array(sorted(set(int(p) % 12 for p in allowed_pcs)), dtype=np.float64)
+    midi = np.zeros_like(f0)
+    midi[voiced] = 69.0 + 12.0 * np.log2(f0[voiced] / 440.0)
+
+    # Lọc nhẹ 3 frame chỉ để xác định nốt mục tiêu ổn định (tránh nhảy nốt vì nhiễu 1 frame)
+    midi_ref = midi.copy()
+    v_idx = np.where(voiced)[0]
+    for k in range(1, len(v_idx) - 1):
+        i0, i1, i2 = v_idx[k - 1], v_idx[k], v_idx[k + 1]
+        if i1 - i0 == 1 and i2 - i1 == 1:
+            midi_ref[i1] = float(np.median([midi[i0], midi[i1], midi[i2]]))
+
+    delta = np.zeros_like(f0)
+    for i in v_idx:
+        m = midi_ref[i]
+        # Tìm nốt thuộc âm giai gần nhất (kể cả qua ranh giới quãng tám)
+        base_oct = math.floor(m / 12.0) * 12.0
+        cands = np.concatenate([pcs + base_oct - 12.0, pcs + base_oct, pcs + base_oct + 12.0])
+        nearest = float(cands[int(np.argmin(np.abs(cands - m)))])
+        err = nearest - midi[i]
+        # Vùng chết ±0.10 bán cung để giữ trọn vibrato tự nhiên; không kéo nốt lệch quá 1.35 bán cung (tránh méo trượt giọng)
+        if 0.10 < abs(err) <= 1.35:
+            delta[i] = strength * err
+
+    # Làm mượt độ dịch delta bằng cửa sổ 7 frame (~70ms) để chuyển nốt mềm như người hát thật
+    kernel = np.array([1.0, 2.0, 3.0, 4.0, 3.0, 2.0, 1.0], dtype=np.float64)
+    kernel /= kernel.sum()
+    smooth_delta = np.convolve(delta, kernel, mode="same")
+    # Chỉ áp dụng cho các frame hữu thanh
+    out = f0.copy()
+    out[voiced] = 440.0 * np.power(2.0, (midi[voiced] + smooth_delta[voiced] - 69.0) / 12.0)
+    avg_cents = float(np.mean(np.abs(smooth_delta[voiced])) * 100.0)
+    return out.astype(np.float32), avg_cents
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--seedvc-dir", required=True)
     parser.add_argument("--target", required=True)
     parser.add_argument("--pairs-json", required=True)
+    parser.add_argument("--orig-vocals", default="")
     parser.add_argument("--diffusion-steps", type=int, default=35)
     parser.add_argument("--cfg-rate", type=float, default=0.7)
     parser.add_argument("--semi-tone-shift", type=int, default=0)
+    parser.add_argument("--auto-octave-lock", action="store_true")
+    parser.add_argument("--pitch-snap", type=float, default=0.45)
     parser.add_argument("--fp16", action="store_true", default=True)
     args = parser.parse_args()
 
@@ -1862,6 +1913,14 @@ def main():
     overlap_wave_len = overlap_frame_len * hop_length
     print(f"[Seed-VC] Đã nạp model xong trong {time.time() - t0:.1f}s! Bắt đầu đồng nhất {len(pairs)} đoạn...", flush=True)
 
+    # Nạp trước vocals gốc 16kHz (nếu bật auto_octave_lock) để so đúng quãng tám từng đoạn
+    orig_v16 = None
+    if args.auto_octave_lock and args.orig_vocals and Path(args.orig_vocals).is_file():
+        try:
+            orig_v16 = librosa.load(args.orig_vocals, sr=16000)[0]
+        except Exception:
+            orig_v16 = None
+
     ref_np = librosa.load(args.target, sr=sr)[0]
     ref_audio = torch.tensor(ref_np[: sr * 15]).unsqueeze(0).float().to(device)
     ori_waves_16k = torchaudio.functional.resample(ref_audio, sr, 16000)
@@ -1875,7 +1934,11 @@ def main():
         )
         feat2 = feat2 - feat2.mean(dim=0, keepdim=True)
         style2 = campplus_model(feat2.unsqueeze(0))
-        F0_ori = torch.from_numpy(f0_fn(ori_waves_16k[0], thred=0.03)).to(device)[None]
+        F0_ori_np = f0_fn(ori_waves_16k[0], thred=0.03)
+        F0_ori = torch.from_numpy(F0_ori_np).to(device)[None]
+        ref_voiced_hz = F0_ori_np[F0_ori_np > 50.0]
+        ref_median_hz = float(np.median(ref_voiced_hz)) if len(ref_voiced_hz) >= 15 else 0.0
+
         prompt_condition, _, _, _, _ = model.length_regulator(
             S_ori, ylens=target2_lengths, n_quantizers=3, f0=F0_ori
         )
@@ -1920,10 +1983,44 @@ def main():
             mel = mel_fn(source_audio.to(device).float())
             target_lengths = torch.LongTensor([int(mel.size(2))]).to(mel.device)
 
-            F0_alt = torch.from_numpy(f0_fn(converted_waves_16k[0], thred=0.03)).to(device)[None]
-            shifted_f0_alt = F0_alt.clone()
-            if args.semi_tone_shift != 0:
-                shifted_f0_alt[F0_alt > 1] = svc.adjust_f0_semitones(shifted_f0_alt[F0_alt > 1], args.semi_tone_shift)
+            f0_alt_np = f0_fn(converted_waves_16k[0], thred=0.03).astype(np.float32)
+
+            # 1. Tự động khóa đúng quãng tám (±12 bán cung) so với giọng gốc đoạn này — luôn đúng 100% tone Beat gốc!
+            oct_shift = 0
+            pitch_notes = []
+            if args.auto_octave_lock:
+                target_med_hz = ref_median_hz
+                if orig_v16 is not None and item.get("end", 0) > item.get("start", 0):
+                    s0 = max(0, int(float(item["start"]) * 16000))
+                    s1 = min(len(orig_v16), int(float(item["end"]) * 16000))
+                    if s1 - s0 >= 8000:
+                        orig_seg_f0 = f0_fn(torch.from_numpy(orig_v16[s0:s1]).float().to(device), thred=0.03)
+                        ov = orig_seg_f0[orig_seg_f0 > 50.0]
+                        if len(ov) >= 15:
+                            target_med_hz = float(np.median(ov))
+                gv = f0_alt_np[f0_alt_np > 50.0]
+                if target_med_hz > 50.0 and len(gv) >= 15:
+                    st_diff = 12.0 * math.log2(target_med_hz / float(np.median(gv)))
+                    if abs(st_diff) >= 7.5:
+                        oct_shift = max(-12, min(12, int(round(st_diff / 12.0)) * 12))
+                        pitch_notes.append(f"khóa quãng {oct_shift:+d}st (lệch gốc {st_diff:+.1f}st)")
+                    else:
+                        pitch_notes.append(f"đúng quãng (lệch {st_diff:+.1f}st)")
+
+            total_shift = oct_shift + int(args.semi_tone_shift)
+            if total_shift != 0:
+                voiced_mask = f0_alt_np > 1.0
+                f0_alt_np[voiced_mask] = f0_alt_np[voiced_mask] * (2.0 ** (total_shift / 12.0))
+
+            # 2. Chỉnh phô mượt theo đúng âm giai bài hát (Key-Locked Scale Auto-Tune)
+            scale_pcs = item.get("scale_pcs") or list(range(12))
+            if args.pitch_snap > 0.01:
+                shifted_pcs = [(int(p) + int(args.semi_tone_shift)) % 12 for p in scale_pcs]
+                f0_alt_np, avg_cents = snap_f0_to_scale(f0_alt_np, shifted_pcs, strength=float(args.pitch_snap))
+                key_lbl = item.get("key_name") or "Chromatic"
+                pitch_notes.append(f"chỉnh phô {key_lbl} ({avg_cents:.0f} cents)")
+
+            shifted_f0_alt = torch.from_numpy(f0_alt_np).to(device)[None]
 
             cond, _, _, _, _ = model.length_regulator(
                 S_alt, ylens=target_lengths, n_quantizers=3, f0=shifted_f0_alt
@@ -1976,7 +2073,8 @@ def main():
 
             out_np = np.concatenate(generated_wave_chunks).astype(np.float32)
             sf.write(dst_path, out_np, sr)
-            print(f"[Seed-VC] ({idx}/{len(pairs)}) Đã đồng nhất {label} trong {time.time() - ts:.1f}s", flush=True)
+            note_s = f" | {' · '.join(pitch_notes)}" if pitch_notes else ""
+            print(f"[Seed-VC] ({idx}/{len(pairs)}) Đã đồng nhất {label} trong {time.time() - ts:.1f}s{note_s}", flush=True)
 
     del model, vocoder_fn, campplus_model
     gc.collect()
@@ -1987,6 +2085,28 @@ def main():
 if __name__ == "__main__":
     main()
 '''
+
+
+_KEY_ROOT_MAP: Dict[str, int] = {
+    "C": 0, "C#": 1, "DB": 1, "D": 2, "D#": 3, "EB": 3, "E": 4,
+    "F": 5, "F#": 6, "GB": 6, "G": 7, "G#": 8, "AB": 8, "A": 9, "A#": 10, "BB": 10, "B": 11,
+}
+
+
+def parse_abc_key_pitch_classes(abc_text: str) -> Tuple[str, List[int]]:
+    """Trích tên tone (vd 'G major', 'E minor') và tập 7–8 nốt thuộc âm giai từ bản nhạc ABC."""
+    m = re.search(r"^K:\s*([A-Ga-g])([#b♯♭]?)\s*(m|min|minor|maj|major)?", abc_text or "", re.M | re.I)
+    if not m:
+        return "", list(range(12))
+    root_name = m.group(1).upper() + (m.group(2) or "").replace("♯", "#").replace("♭", "b")
+    root_pc = _KEY_ROOT_MAP.get(root_name.upper())
+    if root_pc is None:
+        return "", list(range(12))
+    is_minor = bool(m.group(3) and m.group(3).lower().startswith("m") and not m.group(3).lower().startswith("maj"))
+    # Với giọng thứ (minor), cho phép cả bậc 7 tự nhiên (10) lẫn bậc 7 hòa thanh (11) rất phổ biến ở nhạc Ballad Á Đông
+    intervals = [0, 2, 3, 5, 7, 8, 10, 11] if is_minor else [0, 2, 4, 5, 7, 9, 11]
+    pcs = sorted({(root_pc + iv) % 12 for iv in intervals})
+    return f"{root_name} {'minor' if is_minor else 'major'}", pcs
 
 
 def ensure_seedvc_ready(log_list: List[str]) -> Path:
@@ -2121,12 +2241,15 @@ def measure_active_vocal_end(wav_path: Path, tail_pad: float = 0.45) -> float:
 
 async def run_seedvc_batch(
     *,
-    pairs: List[Dict[str, str]],
+    pairs: List[Dict[str, Any]],
     ref_wav: Path,
+    orig_vocals: Optional[Path],
     work_dir: Path,
     steps: int,
     cfg_rate: float,
     semi_tone_shift: int,
+    auto_octave_lock: bool,
+    pitch_snap: float,
     job: Dict[str, Any],
 ) -> None:
     batch_script = await asyncio.to_thread(ensure_seedvc_ready, job["logs"])
@@ -2154,9 +2277,18 @@ async def run_seedvc_batch(
         str(cfg_rate),
         "--semi-tone-shift",
         str(semi_tone_shift),
+        "--pitch-snap",
+        str(pitch_snap),
     ]
+    if orig_vocals is not None and orig_vocals.is_file():
+        cmd += ["--orig-vocals", str(orig_vocals)]
+    if auto_octave_lock:
+        cmd.append("--auto-octave-lock")
+
     job["logs"].append(
-        f"🎙️ [{time.strftime('%H:%M:%S')}] Seed-VC đồng nhất {len(pairs)} đoạn (steps={steps}, cfg={cfg_rate}, shift={semi_tone_shift:+d}st)..."
+        f"🎙️ [{time.strftime('%H:%M:%S')}] Seed-VC đồng nhất {len(pairs)} đoạn "
+        f"(steps={steps}, shift={semi_tone_shift:+d}st, khóa quãng={'Bật' if auto_octave_lock else 'Tắt'}, "
+        f"chỉnh phô={int(round(pitch_snap * 100))}%)..."
     )
 
     def _cb(line: str):
@@ -2197,6 +2329,8 @@ async def run_assemble_segments_job(job_id: str, params: Dict[str, Any]) -> None
         seedvc_steps = max(15, min(60, int(params.get("seedvc_steps", 35))))
         seedvc_cfg = max(0.0, min(1.0, float(params.get("seedvc_cfg", 0.7))))
         seedvc_shift = max(-12, min(12, int(params.get("seedvc_shift", 0))))
+        auto_octave_lock = bool(params.get("auto_octave_lock", True))
+        pitch_snap = max(0.0, min(0.85, float(params.get("pitch_snap", 0.45))))
         use_seedvc = seedvc_ref != "off"
 
         beat_wav = proj_dir / "beat.wav"
@@ -2234,7 +2368,7 @@ async def run_assemble_segments_job(job_id: str, params: Dict[str, Any]) -> None
                     seg_beats[s["idx"]] = b_w
             free_memory()
 
-        # Bước tùy chọn: Đồng nhất toàn bộ giọng hát các đoạn về 1 ca sĩ duy nhất bằng Seed-VC
+        # Bước tùy chọn: Đồng nhất toàn bộ giọng hát các đoạn + Khóa quãng tám + Chỉnh phô đúng tone bài bằng Seed-VC
         vc_label = ""
         if use_seedvc:
             ref_path: Optional[Path] = None
@@ -2258,34 +2392,59 @@ async def run_assemble_segments_job(job_id: str, params: Dict[str, Any]) -> None
                 vc_label = "Seed-VC giọng riêng"
 
             if ref_path is not None:
-                job["stage"] = f"2/3 Seed-VC đang đồng nhất giọng hát {len(done_segs)} đoạn..."
+                job["stage"] = f"2/3 Seed-VC đang đồng nhất giọng & chỉnh cao độ {len(done_segs)} đoạn..."
                 job["progress"] = 40
                 vc_dir = out_dir / "seedvc_segs"
                 vc_dir.mkdir(parents=True, exist_ok=True)
+
+                # Trích âm giai/tone chuẩn từ file ABC đã lưu của từng đoạn (fallback tone phổ biến nhất bài)
+                seg_keys: Dict[int, Tuple[str, List[int]]] = {}
+                key_votes: Dict[str, Tuple[int, List[int]]] = {}
+                for s in done_segs:
+                    raw_abc_f = proj_dir / f"seg_{s['idx']:02d}_raw.abc"
+                    if raw_abc_f.is_file():
+                        k_name, k_pcs = parse_abc_key_pitch_classes(raw_abc_f.read_text(encoding="utf-8", errors="ignore"))
+                        if k_name:
+                            seg_keys[s["idx"]] = (k_name, k_pcs)
+                            cnt, _ = key_votes.get(k_name, (0, k_pcs))
+                            key_votes[k_name] = (cnt + 1, k_pcs)
+                maj_key_name, maj_pcs = ("", list(range(12)))
+                if key_votes:
+                    maj_key_name, (_, maj_pcs) = max(key_votes.items(), key=lambda kv: kv[1][0])
+
                 pairs = []
                 for s in done_segs:
                     dst_v = vc_dir / f"seg_{s['idx']:02d}_vc.wav"
+                    k_name, k_pcs = seg_keys.get(s["idx"], (maj_key_name, maj_pcs))
                     pairs.append(
                         {
                             "src": str(seg_vocals[s["idx"]]),
                             "dst": str(dst_v),
                             "label": f"Đoạn {s['idx']}",
+                            "start": float(s["start"]),
+                            "end": float(s["end"]),
+                            "key_name": k_name,
+                            "scale_pcs": k_pcs,
                         }
                     )
+                orig_v_path = proj_dir / "vocals.wav"
                 await run_seedvc_batch(
                     pairs=pairs,
                     ref_wav=ref_path,
+                    orig_vocals=orig_v_path if orig_v_path.is_file() else None,
                     work_dir=vc_dir,
                     steps=seedvc_steps,
                     cfg_rate=seedvc_cfg,
                     semi_tone_shift=seedvc_shift,
+                    auto_octave_lock=auto_octave_lock,
+                    pitch_snap=pitch_snap,
                     job=job,
                 )
                 for s in done_segs:
                     dst_v = vc_dir / f"seg_{s['idx']:02d}_vc.wav"
                     if dst_v.is_file():
                         seg_vocals[s["idx"]] = dst_v
-                job["logs"].append(f"✅ Đã đồng nhất xong 1 màu giọng ({vc_label}) cho cả {len(done_segs)} đoạn!")
+                job["logs"].append(f"✅ Đã đồng nhất xong 1 màu giọng & cao độ ({vc_label}) cho cả {len(done_segs)} đoạn!")
 
         if asm_mode == "original_beat":
             # Đặt từng vocal đúng mốc timestamp lên Beat gốc 100% — KHÔNG cắt mất chữ cuối!
@@ -2553,6 +2712,8 @@ async def api_segments_assemble(
     seedvc_steps: int = Form(35),
     seedvc_cfg: float = Form(0.7),
     seedvc_shift: int = Form(0),
+    auto_octave_lock: str = Form("true"),
+    pitch_snap: float = Form(0.45),
 ) -> JSONResponse:
     job_id = f"{time.strftime('%H%M%S')}_{uuid.uuid4().hex[:6]}"
     vc_note = "không đổi giọng" if seedvc_ref == "off" else f"đồng nhất giọng Seed-VC ({seedvc_ref})"
@@ -2578,6 +2739,8 @@ async def api_segments_assemble(
                 "seedvc_steps": seedvc_steps,
                 "seedvc_cfg": seedvc_cfg,
                 "seedvc_shift": seedvc_shift,
+                "auto_octave_lock": auto_octave_lock.lower() == "true",
+                "pitch_snap": pitch_snap,
             },
         )
     )
