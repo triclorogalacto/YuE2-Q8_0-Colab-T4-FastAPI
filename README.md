@@ -1,17 +1,24 @@
-# ⚡ ACE Music V1 Flash · Studio Cover Tiếng Việt (Colab Free T4)
+# 🎵 ACE Music V1 Flash + SheetSage2 + YuE2 — ComfyUI Native (Colab T4)
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/triclorogalacto/YuE2-Q8_0-Colab-T4-FastAPI/blob/main/ACE_Music_V1_Flash_Colab_T4.ipynb)
 
-Notebook 1-cell chạy **ACE Music V1 Flash** (48kHz Stereo · hỗ trợ tiếng Việt chính thức `language="vi"`) kết hợp **SheetSage2**, **Demucs**, **Faster-Whisper** và **Seed-VC** tối ưu cho **Google Colab Free T4 (15GB VRAM)** & giao diện **Web UI Mobile (iPhone/Android)**.
+Chạy **ACE Music V1 Flash** trực tiếp trên **ComfyUI chính hãng (`comfyanonymous/ComfyUI`)** trên Google Colab T4:
+- **Không cắt đoạn:** Xử lý nguyên bài tới 600 giây với cơ chế quản lý VRAM động & CUDA Graphs mặc định của ComfyUI.
+- **Không chỉnh sửa model hay tham số mặc định:** Giữ nguyên 100% thiết lập gốc của `Comfy-Org` để tránh trôi token và lệch phân phối.
 
-## Tính năng chính
-- **✂️ Tự chia đoạn thông minh (0% cắt ngang câu):** Demucs tách Beat gốc 100% + tự cắt đoạn theo khoảng nghỉ vocal + Faster-Whisper hiển thị lời gốc theo mốc giây.
-- **🎼 Giữ giai điệu & hợp âm gốc:** SheetSage2 chép bản nhạc ABC cho từng đoạn, tự xóa bè nhạc cụ `V:Ins` để V1 Flash tuân phong cách, giữ hợp âm gốc làm khung neo nhịp.
-- **🎯 Bám lời & chống lặp:** Sampling `strict` (`T=0.65, top_k=30, top_p=0.85, pen=1.05`), tự gắn thẻ đoạn (`[Verse]`, `[Chorus]`, ...), bộ đếm mật độ chữ, tuỳ chọn đệm đuôi đoạn (`0s` / `-0.6s` / `+0.8s`), và bộ lọc khử rè chính chủ **Hissyfilter**.
-- **🎙️ Đồng nhất 1 giọng & chỉnh cao độ (Seed-VC):** Đồng nhất màu giọng toàn bộ các đoạn theo giọng ca sĩ gốc / 1 đoạn ưng ý / file giọng riêng, tự động **khóa quãng tám (`±12` bán cung)** và **chỉnh phô mượt theo đúng âm giai bài hát** trước khi trộn vào Beat gốc 100%.
-- **🧹 Tự xả RAM & VRAM** sau mỗi tác vụ, giao diện 1 chạm tối ưu màn hình điện thoại qua Pinggy tunnel.
+## Model chính hãng tự động tải (~11.9 GB)
+- `ComfyUI/models/checkpoints/ace_music_v1_flash_int8_convrot.safetensors` (6.92 GB — `Comfy-Org/ACE-Music-V1-Flash`)
+- `ComfyUI/models/checkpoints/yue2_3b_int8_convrot.safetensors` (3.69 GB — `Comfy-Org/YuE2`)
+- `ComfyUI/models/audio_encoders/sheetsage2_bf16.safetensors` (1.29 GB — `Comfy-Org/YuE2`)
 
-## Thành phần kho mã nguồn
-- `ACE_Music_V1_Flash_Colab_T4.ipynb` — Notebook Colab 1-cell đầy đủ.
-- `acemusic_flash_app.py` — Backend FastAPI + pipeline V1 Flash / SheetSage2 / Demucs / Whisper / Seed-VC.
-- `acemusic_flash_index.html` — Giao diện Web UI Mobile.
+## 4 Workflow nạp sẵn trong mục `Workflows` của ComfyUI
+1. `01_ACE_Music_V1_Flash_YuE2_Cover.json` — Cover nguyên bài chính hãng `Comfy-Org` (`SheetSage2` → `ACE Music V1 Flash` → `YuE2 3B` render 48kHz FLAC).
+2. `02_ACE_Music_V1_Flash_Pure_Cover.json` — Cover nguyên bài thuần `ACE Music V1 Flash` (`SheetSage2` → `ACE Music V1 Flash KSampler` → 48kHz FLAC).
+3. `03_ACE_Music_V1_Flash_Text2Music.json` — Tạo bài hát mới thuần `ACE Music V1 Flash`.
+4. `04_ACE_Music_V1_Flash_YuE2_Text2Music.json` — Tạo bài hát mới `ACE Music V1 Flash + YuE2`.
+
+## Cách dùng nhanh
+1. Bấm **Open In Colab** ở trên → chọn Runtime **T4 GPU** → chạy cell duy nhất.
+2. Mở link `https://...trycloudflare.com` hiện ra ở cuối cell.
+3. Vào **Workflows** → chọn `01_ACE_Music_V1_Flash_YuE2_Cover.json` (hoặc `02_ACE_Music_V1_Flash_Pure_Cover.json`).
+4. Tải bài hát gốc vào **LoadAudio**, nhập **Caption** (kèm `Vietnamese vocals`), dán lời nguyên bài vào **Lyrics**, đặt **Maximum duration (seconds)** theo độ dài bài gốc → bấm **Run**.

@@ -1,0 +1,876 @@
+{
+  "id": "ace-music-v1-flash-pure-cover",
+  "revision": 0,
+  "last_node_id": 45,
+  "last_link_id": 18,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "CheckpointLoaderSimple",
+      "pos": [
+        -200,
+        120
+      ],
+      "size": [
+        520,
+        130
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "CheckpointLoaderSimple",
+        "models": [
+          {
+            "name": "ace_music_v1_flash_int8_convrot.safetensors",
+            "url": "https://huggingface.co/Comfy-Org/ACE-Music-V1-Flash/resolve/main/checkpoints/ace_music_v1_flash_int8_convrot.safetensors",
+            "hash": "488199ccb20e60b094a89b4f0a1e3a1d490a474e82eafe81ccb7c8baaa7fa71f",
+            "hash_type": "SHA256",
+            "directory": "checkpoints"
+          }
+        ]
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "slot_index": 0,
+          "links": [
+            11
+          ]
+        },
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "slot_index": 1,
+          "links": [
+            3
+          ]
+        },
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "slot_index": 2,
+          "links": [
+            17
+          ]
+        }
+      ],
+      "widgets_values": [
+        "ace_music_v1_flash_int8_convrot.safetensors"
+      ],
+      "widgets_values_named": {
+        "ckpt_name": "ace_music_v1_flash_int8_convrot.safetensors"
+      }
+    },
+    {
+      "id": 43,
+      "type": "AudioEncoderLoader",
+      "pos": [
+        -200,
+        340
+      ],
+      "size": [
+        520,
+        100
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "AudioEncoderLoader",
+        "models": [
+          {
+            "name": "sheetsage2_bf16.safetensors",
+            "url": "https://huggingface.co/Comfy-Org/YuE2/resolve/main/audio_encoders/sheetsage2_bf16.safetensors",
+            "directory": "audio_encoders"
+          }
+        ]
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "AUDIO_ENCODER",
+          "type": "AUDIO_ENCODER",
+          "slot_index": 0,
+          "links": [
+            1
+          ]
+        }
+      ],
+      "widgets_values": [
+        "sheetsage2_bf16.safetensors"
+      ],
+      "widgets_values_named": {
+        "audio_encoder_name": "sheetsage2_bf16.safetensors"
+      }
+    },
+    {
+      "id": 45,
+      "type": "LoadAudio",
+      "pos": [
+        -200,
+        520
+      ],
+      "size": [
+        520,
+        170
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "LoadAudio"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "AUDIO",
+          "type": "AUDIO",
+          "slot_index": 0,
+          "links": [
+            2
+          ]
+        }
+      ],
+      "widgets_values": [
+        "morning_ferry_original.flac",
+        null,
+        null
+      ],
+      "widgets_values_named": {
+        "audio": "morning_ferry_original.flac",
+        "upload": null
+      }
+    },
+    {
+      "id": 2,
+      "type": "PrimitiveStringMultiline",
+      "pos": [
+        -200,
+        760
+      ],
+      "size": [
+        520,
+        240
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "PrimitiveStringMultiline"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "STRING",
+          "type": "STRING",
+          "slot_index": 0,
+          "links": [
+            4
+          ]
+        }
+      ],
+      "title": "Caption",
+      "widgets_values": [
+        "Intimate late-night jazz ballad, 84 BPM, 4/4, English lyrics. One male singer throughout, a deep warm baritone in his lower register, lightly gravelly and close to the microphone. He sings the verse softly and opens into a resonant chest voice on the refrain. Solo male vocal, clear words, short breaths between lines.\nA four-bar pickup on felt piano and upright bass. Brushed snare and a mellow hollow-body guitar enter under the verse. A muted trumpet answers the vocal between chorus lines. Small live jazz club, warm tape sound."
+      ],
+      "widgets_values_named": {
+        "value": "Intimate late-night jazz ballad, 84 BPM, 4/4, English lyrics. One male singer throughout, a deep warm baritone in his lower register, lightly gravelly and close to the microphone. He sings the verse softly and opens into a resonant chest voice on the refrain. Solo male vocal, clear words, short breaths between lines.\nA four-bar pickup on felt piano and upright bass. Brushed snare and a mellow hollow-body guitar enter under the verse. A muted trumpet answers the vocal between chorus lines. Small live jazz club, warm tape sound."
+      }
+    },
+    {
+      "id": 3,
+      "type": "PrimitiveStringMultiline",
+      "pos": [
+        -200,
+        1060
+      ],
+      "size": [
+        520,
+        280
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "PrimitiveStringMultiline"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "STRING",
+          "type": "STRING",
+          "slot_index": 0,
+          "links": [
+            5
+          ]
+        }
+      ],
+      "title": "Lyrics",
+      "widgets_values": [
+        "[Verse 1]\nLast train rattles down the coast tonight\nI can see the pier in silver light\nI kept your letter folded in my coat\nNow I'm running for the midnight boat\n\n[Chorus]\nLeave one light on by the window\nLeave one light on shining out to sea\nWhen the last boat cuts across the harbor\nYou'll know which one is carrying me\n\n[Verse 2]\nSalt is drying on my wedding band\nOne last ticket crumpled in my hand\nThrough the rain I see a square of gold\nThere's the kitchen window of our home\n\n[Chorus]\nLeave one light on by the window\nLeave one light on shining out to sea\nWhen the last boat cuts across the harbor\nYou'll know which one is carrying me"
+      ],
+      "widgets_values_named": {
+        "value": "[Verse 1]\nLast train rattles down the coast tonight\nI can see the pier in silver light\nI kept your letter folded in my coat\nNow I'm running for the midnight boat\n\n[Chorus]\nLeave one light on by the window\nLeave one light on shining out to sea\nWhen the last boat cuts across the harbor\nYou'll know which one is carrying me\n\n[Verse 2]\nSalt is drying on my wedding band\nOne last ticket crumpled in my hand\nThrough the rain I see a square of gold\nThere's the kitchen window of our home\n\n[Chorus]\nLeave one light on by the window\nLeave one light on shining out to sea\nWhen the last boat cuts across the harbor\nYou'll know which one is carrying me"
+      }
+    },
+    {
+      "id": 4,
+      "type": "PrimitiveFloat",
+      "pos": [
+        -200,
+        1400
+      ],
+      "size": [
+        520,
+        80
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "PrimitiveFloat"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "FLOAT",
+          "type": "FLOAT",
+          "slot_index": 0,
+          "links": [
+            6
+          ]
+        }
+      ],
+      "title": "Maximum duration (seconds)",
+      "widgets_values": [
+        60
+      ],
+      "widgets_values_named": {
+        "value": 60
+      }
+    },
+    {
+      "id": 5,
+      "type": "SeedNode",
+      "pos": [
+        -200,
+        1540
+      ],
+      "size": [
+        520,
+        90
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "SeedNode"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "seed",
+          "type": "INT",
+          "slot_index": 0,
+          "links": [
+            7,
+            12
+          ]
+        }
+      ],
+      "widgets_values": [
+        42,
+        "fixed"
+      ],
+      "widgets_values_named": {
+        "seed": 42,
+        "control_after_generate": "fixed"
+      }
+    },
+    {
+      "id": 41,
+      "type": "SheetSage2AudioToABC",
+      "pos": [
+        460,
+        120
+      ],
+      "size": [
+        470,
+        100
+      ],
+      "flags": {},
+      "order": 8,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "SheetSage2AudioToABC"
+      },
+      "inputs": [
+        {
+          "name": "audio_encoder",
+          "type": "AUDIO_ENCODER",
+          "link": 1
+        },
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "link": 2
+        }
+      ],
+      "outputs": [
+        {
+          "name": "abc",
+          "type": "STRING",
+          "slot_index": 0,
+          "links": [
+            8
+          ],
+          "shape": 6
+        }
+      ],
+      "widgets_values": [
+        "full"
+      ],
+      "widgets_values_named": {
+        "mode": "full"
+      }
+    },
+    {
+      "id": 7,
+      "type": "TextEncodeAceMusicFlash",
+      "pos": [
+        460,
+        300
+      ],
+      "size": [
+        470,
+        720
+      ],
+      "flags": {},
+      "order": 10,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "TextEncodeAceMusicFlash"
+      },
+      "inputs": [
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 3
+        },
+        {
+          "name": "caption",
+          "type": "STRING",
+          "link": 4,
+          "widget": {
+            "name": "caption"
+          }
+        },
+        {
+          "name": "lyrics",
+          "type": "STRING",
+          "link": 5,
+          "widget": {
+            "name": "lyrics"
+          }
+        },
+        {
+          "name": "duration",
+          "type": "FLOAT",
+          "link": 6,
+          "widget": {
+            "name": "duration"
+          }
+        },
+        {
+          "name": "seed",
+          "type": "INT",
+          "link": 7,
+          "widget": {
+            "name": "seed"
+          }
+        },
+        {
+          "name": "abc",
+          "type": "STRING",
+          "link": 8,
+          "widget": {
+            "name": "abc"
+          },
+          "shape": 7
+        }
+      ],
+      "outputs": [
+        {
+          "name": "CONDITIONING",
+          "type": "CONDITIONING",
+          "slot_index": 0,
+          "links": [
+            10,
+            13
+          ]
+        },
+        {
+          "name": "seconds",
+          "type": "FLOAT",
+          "slot_index": 1,
+          "links": [
+            9
+          ]
+        }
+      ],
+      "widgets_values": [
+        "",
+        "",
+        60,
+        42,
+        "fixed",
+        false,
+        "generate",
+        1,
+        30,
+        0.9,
+        1,
+        0,
+        "",
+        1,
+        100,
+        0.95,
+        1.2,
+        50,
+        0.7,
+        30,
+        0.9,
+        1.005,
+        100,
+        2
+      ],
+      "widgets_values_named": {
+        "caption": "",
+        "lyrics": "",
+        "duration": 60,
+        "seed": 42,
+        "control_after_generate": "fixed",
+        "use_abc": false,
+        "plan_mode": "generate",
+        "plan_mode.plan_temperature": 1,
+        "plan_mode.plan_top_k": 30,
+        "plan_mode.plan_top_p": 0.9,
+        "plan_mode.plan_repetition_penalty": 1,
+        "plan_mode.plan_penalty_window": 0,
+        "abc": "",
+        "music_temperature": 1,
+        "music_top_k": 100,
+        "music_top_p": 0.95,
+        "music_repetition_penalty": 1.2,
+        "music_penalty_window": 50,
+        "abc_temperature": 0.7,
+        "abc_top_k": 30,
+        "abc_top_p": 0.9,
+        "abc_repetition_penalty": 1.005,
+        "abc_penalty_window": 100,
+        "loop_depth": 2
+      }
+    },
+    {
+      "id": 8,
+      "type": "EmptyAceMusicFlashLatentAudio",
+      "pos": [
+        1040,
+        120
+      ],
+      "size": [
+        330,
+        110
+      ],
+      "flags": {},
+      "order": 11,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "EmptyAceMusicFlashLatentAudio"
+      },
+      "inputs": [
+        {
+          "name": "seconds",
+          "type": "FLOAT",
+          "widget": {
+            "name": "seconds"
+          },
+          "link": 9
+        }
+      ],
+      "outputs": [
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "slot_index": 0,
+          "links": [
+            15
+          ]
+        }
+      ],
+      "widgets_values": [
+        31,
+        1
+      ],
+      "widgets_values_named": {
+        "seconds": 31,
+        "batch_size": 1
+      }
+    },
+    {
+      "id": 9,
+      "type": "ConditioningZeroOut",
+      "pos": [
+        1040,
+        280
+      ],
+      "size": [
+        300,
+        90
+      ],
+      "flags": {
+        "collapsed": true
+      },
+      "order": 10,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "ConditioningZeroOut"
+      },
+      "inputs": [
+        {
+          "name": "conditioning",
+          "type": "CONDITIONING",
+          "link": 10
+        }
+      ],
+      "outputs": [
+        {
+          "name": "CONDITIONING",
+          "type": "CONDITIONING",
+          "slot_index": 0,
+          "links": [
+            14
+          ]
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "KSampler",
+      "pos": [
+        1040,
+        420
+      ],
+      "size": [
+        330,
+        300
+      ],
+      "flags": {},
+      "order": 12,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "KSampler"
+      },
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 11
+        },
+        {
+          "name": "seed",
+          "type": "INT",
+          "widget": {
+            "name": "seed"
+          },
+          "link": 12
+        },
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "link": 13
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "link": 14
+        },
+        {
+          "name": "latent_image",
+          "type": "LATENT",
+          "link": 15
+        }
+      ],
+      "outputs": [
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "slot_index": 0,
+          "links": [
+            16
+          ]
+        }
+      ],
+      "widgets_values": [
+        7,
+        "fixed",
+        15,
+        1,
+        "ab3",
+        "simple",
+        1
+      ],
+      "widgets_values_named": {
+        "seed": 7,
+        "control_after_generate": "fixed",
+        "steps": 15,
+        "cfg": 1,
+        "sampler_name": "ab3",
+        "scheduler": "simple",
+        "denoise": 1
+      }
+    },
+    {
+      "id": 11,
+      "type": "VAEDecodeAudio",
+      "pos": [
+        1520,
+        420
+      ],
+      "size": [
+        300,
+        90
+      ],
+      "flags": {
+        "collapsed": false
+      },
+      "order": 13,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "VAEDecodeAudio"
+      },
+      "inputs": [
+        {
+          "name": "samples",
+          "type": "LATENT",
+          "link": 16
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 17
+        }
+      ],
+      "outputs": [
+        {
+          "name": "AUDIO",
+          "type": "AUDIO",
+          "slot_index": 0,
+          "links": [
+            18
+          ]
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "SaveAudioAdvanced",
+      "pos": [
+        1520,
+        560
+      ],
+      "size": [
+        880,
+        160
+      ],
+      "flags": {},
+      "order": 14,
+      "mode": 0,
+      "properties": {},
+      "inputs": [
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "link": 18
+        }
+      ],
+      "outputs": [
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "links": []
+        }
+      ],
+      "widgets_values": [
+        "audio/ace_music_flash_pure_cover",
+        "flac"
+      ],
+      "widgets_values_named": {
+        "filename_prefix": "audio/ace_music_flash_pure_cover",
+        "format": "flac"
+      }
+    }
+  ],
+  "links": [
+    [
+      1,
+      43,
+      0,
+      41,
+      0,
+      "AUDIO_ENCODER"
+    ],
+    [
+      2,
+      45,
+      0,
+      41,
+      1,
+      "AUDIO"
+    ],
+    [
+      3,
+      1,
+      1,
+      7,
+      0,
+      "CLIP"
+    ],
+    [
+      4,
+      2,
+      0,
+      7,
+      1,
+      "STRING"
+    ],
+    [
+      5,
+      3,
+      0,
+      7,
+      2,
+      "STRING"
+    ],
+    [
+      6,
+      4,
+      0,
+      7,
+      3,
+      "FLOAT"
+    ],
+    [
+      7,
+      5,
+      0,
+      7,
+      4,
+      "INT"
+    ],
+    [
+      8,
+      41,
+      0,
+      7,
+      5,
+      "STRING"
+    ],
+    [
+      9,
+      7,
+      1,
+      8,
+      0,
+      "FLOAT"
+    ],
+    [
+      10,
+      7,
+      0,
+      9,
+      0,
+      "CONDITIONING"
+    ],
+    [
+      11,
+      1,
+      0,
+      10,
+      0,
+      "MODEL"
+    ],
+    [
+      12,
+      5,
+      0,
+      10,
+      1,
+      "INT"
+    ],
+    [
+      13,
+      7,
+      0,
+      10,
+      2,
+      "CONDITIONING"
+    ],
+    [
+      14,
+      9,
+      0,
+      10,
+      3,
+      "CONDITIONING"
+    ],
+    [
+      15,
+      8,
+      0,
+      10,
+      4,
+      "LATENT"
+    ],
+    [
+      16,
+      10,
+      0,
+      11,
+      0,
+      "LATENT"
+    ],
+    [
+      17,
+      1,
+      2,
+      11,
+      1,
+      "VAE"
+    ],
+    [
+      18,
+      11,
+      0,
+      13,
+      0,
+      "AUDIO"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.45,
+      "offset": [
+        300,
+        50
+      ]
+    },
+    "frontendVersion": "1.62.3"
+  },
+  "version": 0.4
+}
