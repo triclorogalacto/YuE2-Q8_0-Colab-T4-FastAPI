@@ -98,6 +98,7 @@ def main():
     parser.add_argument("--caption", required=True)
     parser.add_argument("--lyrics", default="")
     parser.add_argument("--duration", type=float)
+    parser.add_argument("--max-duration", type=float)
     parser.add_argument("--seed", type=int)
     parser.add_argument("--abc", action="store_true")
     parser.add_argument("--score", type=Path)
@@ -115,11 +116,16 @@ def main():
     root = args.out.resolve()
     root.mkdir(parents=True, exist_ok=True)
 
+    max_dur = args.max_duration
+    if max_dur is None and args.duration is not None and args.duration > 0:
+        max_dur = min(600.0, float(args.duration) + 2.0)
+
     opt_dict = dict(
         caption=args.caption,
         lyrics=args.lyrics,
         seed=args.seed,
         duration=args.duration,
+        max_duration=max_dur,
         abc=args.abc,
         music=True,
         score=args.score.read_text(encoding="utf-8") if args.score else None,
@@ -757,8 +763,9 @@ async def invoke_acemusic_generate(
         else:
             cmd += ["--lm-backend", "transformers", "--lm-dtype", "bfloat16"]
 
-        if duration is not None and duration >= 15:
-            cmd += ["--duration", str(int(round(min(600.0, duration))))]
+        if duration is not None and duration >= 2.0:
+            d_val = round(min(600.0, float(duration)), 1)
+            cmd += ["--duration", str(d_val), "--max-duration", str(round(min(600.0, d_val + 2.0), 1))]
         if seed is not None and seed >= 0:
             cmd += ["--seed", str(seed)]
         if score_path is not None and score_path.is_file():
@@ -766,6 +773,10 @@ async def invoke_acemusic_generate(
         elif use_abc:
             cmd.append("--abc")
         return cmd
+
+    if duration is not None and duration >= 2.0:
+        max_toks = int(round((min(600.0, float(duration)) + 2.0) * 25))
+        job["logs"].append(f"🔒 Khóa cứng thời lượng: {duration:.1f}s (trần tối đa ~{max_toks} token, không thể chạy tràn)")
 
     env = make_acemusic_env()
 
@@ -1262,8 +1273,8 @@ def detect_vocal_segments(
     frames = mono[: n_frames * hop].reshape(n_frames, hop)
     rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
     peak_ref = float(np.percentile(rms, 98))
-    # Ngưỡng giọng hát: -32dB so với đỉnh 98th percentile
-    thresh = max(1e-4, peak_ref * (10.0 ** (-32.0 / 20.0)))
+    # Ngưỡng giọng hát: -28dB so với đỉnh 98th percentile (tránh reverb dính liền các câu)
+    thresh = max(1e-4, peak_ref * (10.0 ** (-28.0 / 20.0)))
     active = rms >= thresh
 
     # 1. Tìm các vùng có giọng hát (raw spans)
@@ -1294,11 +1305,28 @@ def detect_vocal_segments(
     if not phrases:
         return [{"idx": 1, "start": 0.0, "end": round(total_dur, 2), "duration": round(total_dur, 2)}], total_dur
 
+    # Nếu có 1 cụm quá dài (> max_section_sec) do reverb nối dài, tách tại điểm năng lượng RMS nhỏ nhất gần giữa
+    def split_long_phrase(st: float, en: float) -> List[List[float]]:
+        if en - st <= max_section_sec:
+            return [[st, en]]
+        lo = int((st + (en - st) * 0.3) / 0.02)
+        hi = min(len(rms) - 1, int((st + (en - st) * 0.7) / 0.02))
+        if hi <= lo:
+            mid = (st + en) * 0.5
+        else:
+            min_i = lo + min(range(hi - lo), key=lambda k: float(rms[lo + k]))
+            mid = min_i * 0.02
+        return split_long_phrase(st, mid) + split_long_phrase(mid, en)
+
+    bounded_phrases: List[List[float]] = []
+    for st, en in phrases:
+        bounded_phrases.extend(split_long_phrase(st, en))
+    phrases = bounded_phrases
+
     # 3. Gom các câu hát thành đoạn tự nhiên (18–54s), chỉ ngắt tại khoảng nghỉ lớn nhất giữa các câu
     def split_group(group: List[List[float]]) -> List[List[List[float]]]:
         if len(group) <= 1 or (group[-1][1] - group[0][0]) <= max_section_sec:
             return [group]
-        # Tìm khoảng nghỉ lớn nhất nằm gần phần giữa (25%..75% thời lượng nhóm) để chia cân & không cắt ngang câu
         g_start, g_end = group[0][0], group[-1][1]
         g_dur = g_end - g_start
         best_k = -1
@@ -1318,7 +1346,6 @@ def detect_vocal_segments(
             best_k = len(group) // 2 - 1
         return split_group(group[: best_k + 1]) + split_group(group[best_k + 1 :])
 
-    # Trước hết tách mạnh tại các đoạn nghỉ nhạc dạo lớn (>= major_pause_sec) nếu cụm hiện tại đã >= min_section_sec
     coarse_groups: List[List[List[float]]] = [[phrases[0]]]
     for ph in phrases[1:]:
         cur_grp = coarse_groups[-1]
@@ -1329,19 +1356,23 @@ def detect_vocal_segments(
         else:
             cur_grp.append(ph)
 
-    # Tiếp tục tách các cụm quá dài (> max_section_sec) tại khoảng nghỉ lớn nhất bên trong
     final_groups: List[List[List[float]]] = []
     for grp in coarse_groups:
         final_groups.extend(split_group(grp))
 
-    # Gộp cụm quá ngắn (< 10s) vào cụm lân cận gần nhất (nếu tổng <= max_section_sec + 10)
+    # Gộp cụm quá ngắn (< 14s) vào cụm lân cận gần nhất (kể cả cụm đầu tiên!)
     merged_groups: List[List[List[float]]] = []
     for grp in final_groups:
         dur = grp[-1][1] - grp[0][0]
-        if merged_groups and dur < 10.0 and (grp[-1][1] - merged_groups[-1][0][0]) <= max_section_sec + 10.0:
+        if merged_groups and dur < 14.0 and (grp[-1][1] - merged_groups[-1][0][0]) <= max_section_sec + 12.0:
             merged_groups[-1].extend(grp)
         else:
             merged_groups.append(grp)
+    if len(merged_groups) >= 2:
+        first_dur = merged_groups[0][-1][1] - merged_groups[0][0][0]
+        if first_dur < 14.0 and (merged_groups[1][-1][1] - merged_groups[0][0][0]) <= max_section_sec + 12.0:
+            merged_groups[1] = merged_groups[0] + merged_groups[1]
+            merged_groups.pop(0)
 
     # 4. Tạo mốc [start, end] có đệm nhẹ (0.35s đầu, 0.55s cuối) và khóa không chồng lấn giữa các đoạn
     segments: List[Dict[str, Any]] = []
