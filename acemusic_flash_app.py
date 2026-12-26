@@ -1736,12 +1736,19 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
         job["logs"].append(density_msg)
 
         # 2. Chạy ACE Music V1 Flash cho đúng đoạn ngắn này (~1–1.5 phút!)
-        # Thêm +2.5s đệm đuôi vì code_generation_budget cắt cứng đúng tại duration (không có tail allowance)
-        gen_dur = round(min(600.0, seg_dur + 2.5), 1)
-        job["stage"] = f"2/3 ACE Music V1 Flash đang hát Đoạn {seg_idx} ({seg['duration']}s + 2.5s đệm đuôi)..."
+        # Căn đúng độ dài bản nhạc ABC (tránh thiếu nốt cuối khi SheetSage2 làm tròn ô nhịp)
+        # và chỉ thêm đệm vi mô +0.5s (đủ chốt chữ cuối, KHÔNG dư 2.5s khiến LM lặp lại câu đầu!)
+        abc_dur = (
+            float(abc_info["v1_bars"]) * float(abc_info["sec_per_bar"])
+            if (abc_info.get("v1_bars", 0) > 0 and abc_info.get("sec_per_bar", 0) > 0)
+            else seg_dur
+        )
+        base_dur = max(seg_dur, min(abc_dur, seg_dur + 1.2))
+        gen_dur = round(min(600.0, base_dur + 0.5), 1)
+        job["stage"] = f"2/3 ACE Music V1 Flash đang hát Đoạn {seg_idx} ({gen_dur:.1f}s)..."
         job["progress"] = 42
         job["logs"].append(
-            f"🛡️ Đệm đuôi chống cắt chữ cuối: đoạn gốc {seg_dur:.1f}s → trần sinh {gen_dur:.1f}s"
+            f"🎯 Khớp thời lượng chuẩn ABC: đoạn gốc {seg_dur:.1f}s · ABC {abc_dur:.1f}s → trần sinh {gen_dur:.1f}s (+0.5s chống lặp & cắt chữ)"
         )
         caption = format_caption(params["style_preset"], params.get("custom_prompt", ""), is_vietnamese=True)
         seed_raw = str(params.get("seed_choice", "random"))
