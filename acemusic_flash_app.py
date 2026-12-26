@@ -27,6 +27,7 @@ ACEMUSIC_PYTHON = Path(os.environ.get("ACEMUSIC_VENV_PYTHON", "/content/acemusic
 SHEETSAGE_PYTHON = Path(os.environ.get("SHEETSAGE_VENV_PYTHON", "/content/sheetsage2_venv/bin/python"))
 SEEDVC_DIR = Path("/content/seed-vc")
 RUNNER_SCRIPT = UI_DIR / "flash_runner.py"
+DAEMON_SCRIPT = UI_DIR / "flash_daemon.py"
 SEEDVC_BATCH_SCRIPT = UI_DIR / "seedvc_batch.py"
 
 for d in (UPLOAD_DIR, OUT_DIR, UI_DIR):
@@ -37,6 +38,8 @@ app.mount("/files", StaticFiles(directory=str(OUT_DIR)), name="files")
 
 HISTORY_FILE = OUT_DIR / "history.json"
 JOBS: Dict[str, Dict[str, Any]] = {}
+FLASH_DAEMON_LOCK = asyncio.Lock()
+FLASH_DAEMON: Dict[str, Any] = {"proc": None, "key": None, "label": ""}
 
 
 STYLE_PRESETS: Dict[str, str] = {
@@ -268,6 +271,284 @@ if __name__ == "__main__":
 def ensure_runner_script() -> Path:
     RUNNER_SCRIPT.write_text(FLASH_RUNNER_CODE, encoding="utf-8")
     return RUNNER_SCRIPT
+
+
+FLASH_DAEMON_CODE = r'''"""Resident ACE Music V1 Flash daemon — keeps LM + DiT + Decoder warm in VRAM across segments (0s reload)."""
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from acemusic.audio_output import committed_pcm, write_wav
+from acemusic.backend import add_model_arguments, worker_commands
+from acemusic.host.encoding import utf8_streams
+from acemusic.host.logging_setup import configure, get_logger
+from acemusic.options import validate_options
+from acemusic.pipeline import Pipeline
+from acemusic.session import Session
+from acemusic.timeline import SAMPLE_RATE
+
+log = get_logger("flash_daemon")
+
+
+def main():
+    utf8_streams()
+    parser = argparse.ArgumentParser()
+    add_model_arguments(parser)
+    parser.add_argument("--lm-dtype", default="float16", choices=("bfloat16", "float16"))
+    parser.add_argument("--lm-context", type=int, default=8192)
+    parser.add_argument("--log-dir", type=Path, required=True)
+    args = parser.parse_args()
+
+    configure("cli")
+    cmds = worker_commands(args)
+    lm_cmd = list(cmds["lm"])
+    if any("lm_transformers" in x or "lm_nanovllm" in x for x in lm_cmd):
+        if "--dtype" not in lm_cmd:
+            lm_cmd.extend(["--dtype", args.lm_dtype])
+        if any("lm_nanovllm" in x for x in lm_cmd) and "--context" not in lm_cmd and args.lm_context > 0:
+            lm_cmd.extend(["--context", str(args.lm_context)])
+        cmds["lm"] = lm_cmd
+
+    args.log_dir.mkdir(parents=True, exist_ok=True)
+    log.info(
+        "starting resident Flash pipeline | lm={} ({}, bits={}, ctx={}) | staged={}",
+        args.lm_backend,
+        args.lm_dtype,
+        getattr(args, "bits", None),
+        args.lm_context,
+        args.staged,
+    )
+    pipeline = Pipeline(cmds, args.log_dir, staged=args.staged, quiet=False)
+    print("@@FLASH_READY@@", flush=True)
+
+    try:
+        for raw_line in sys.stdin:
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                req = json.loads(line)
+            except Exception as exc:
+                print("@@FLASH_RESULT@@" + json.dumps({"ok": False, "error": f"bad json: {exc}"}, ensure_ascii=False), flush=True)
+                continue
+
+            if req.get("cmd") == "shutdown":
+                break
+            if req.get("cmd") != "generate":
+                continue
+
+            try:
+                root = Path(req["out"]).resolve()
+                root.mkdir(parents=True, exist_ok=True)
+                score_path = req.get("score_path")
+                score_text = Path(score_path).read_text(encoding="utf-8") if (score_path and Path(score_path).is_file()) else None
+                dur = req.get("duration")
+                max_dur = req.get("max_duration")
+                if max_dur is None and dur is not None and float(dur) > 0:
+                    max_dur = min(600.0, float(dur) + 2.0)
+
+                opt_dict = dict(
+                    caption=req["caption"],
+                    lyrics=req.get("lyrics", ""),
+                    seed=req.get("seed"),
+                    duration=dur,
+                    max_duration=max_dur,
+                    abc=bool(req.get("abc", False)),
+                    music=True,
+                    score=score_text,
+                    language=req.get("language") or "vi",
+                    steps=int(req.get("steps", 32)),
+                    sampler=req.get("sampler", "ab3"),
+                    cfg_scale=1.0,
+                    fixed_window=True,
+                    streaming=True,
+                    hissyfilter=float(req.get("hissyfilter", 1.0)),
+                    score_semitones=int(req.get("score_semitones", 0)),
+                    score_octaves=int(req.get("score_octaves", 0)),
+                    sampling=req.get("sampling"),
+                )
+                if req.get("lock_caption", True):
+                    opt_dict["plan_caption"] = req["caption"]
+                    opt_dict["plan_caption_prompt"] = True
+
+                options = validate_options(opt_dict)
+                session = Session(root, options)
+                ms = options["sampling"]["music"]
+                log.info(
+                    "session {} | lang={} | sampler={} steps={} | hissyfilter={} | music(T={} k={} p={} pen={}/w{})",
+                    session.id,
+                    options.get("language"),
+                    options.get("sampler"),
+                    options.get("steps"),
+                    options.get("hissyfilter", 0.0),
+                    ms["temperature"],
+                    ms["top_k"],
+                    ms["top_p"],
+                    ms["penalty"],
+                    ms["window"],
+                )
+                pipeline.run(session)
+                if session.status != "complete":
+                    error = next((ev["message"] for ev in reversed(session.events) if ev["event"] == "error"), "")
+                    raise RuntimeError(f"generation {session.status}: {error} (logs: {session.directory})")
+
+                audio = committed_pcm(session.pcm)
+                if not len(audio):
+                    raise ValueError("empty generated audio")
+                gain = write_wav(audio, session.directory / "music.wav")
+                log.success(
+                    "saved {} | {} tokens, {:.1f}s (48kHz stereo)",
+                    session.directory / "music.wav",
+                    len(session.state["music_tokens"]),
+                    len(audio) / SAMPLE_RATE,
+                )
+                res = {
+                    "ok": True,
+                    "session": str(session.directory),
+                    "music_tokens": len(session.state["music_tokens"]),
+                    "samples": len(audio),
+                    "wav_gain": gain,
+                    "plan": session.state.get("plan") or {},
+                }
+                print("@@FLASH_RESULT@@" + json.dumps(res, ensure_ascii=False), flush=True)
+            except Exception as exc:
+                log.error("generation failed: {}", exc)
+                print("@@FLASH_RESULT@@" + json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), flush=True)
+    finally:
+        pipeline.close()
+        print("@@FLASH_CLOSED@@", flush=True)
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+
+def ensure_t4_nanovllm_patched() -> None:
+    """Đảm bảo nanovllm/attention.py không hardcode tl.bfloat16 (an toàn tuyệt đối trên T4 SM 7.5 FP16)."""
+    attn_py = REPO_DIR / "acemusic" / "backend" / "pytorch" / "nanovllm" / "attention.py"
+    if attn_py.is_file():
+        s = attn_py.read_text(encoding="utf-8")
+        if "(acc / l_i).to(tl.bfloat16)" in s:
+            attn_py.write_text(s.replace("(acc / l_i).to(tl.bfloat16)", "(acc / l_i).to(o_ptr.dtype.element_ty)"), encoding="utf-8")
+
+
+def ensure_daemon_script() -> Path:
+    ensure_t4_nanovllm_patched()
+    DAEMON_SCRIPT.write_text(FLASH_DAEMON_CODE, encoding="utf-8")
+    return DAEMON_SCRIPT
+
+
+async def unload_flash_daemon(log_list: Optional[List[str]] = None) -> None:
+    """Đóng sạch Flash daemon thường trú để trả 100% VRAM trước khi chạy SheetSage2 / Demucs / Seed-VC."""
+    proc = FLASH_DAEMON.get("proc")
+    if proc is not None:
+        if proc.returncode is None:
+            try:
+                if proc.stdin is not None:
+                    proc.stdin.write(b'{"cmd":"shutdown"}\n')
+                    await proc.stdin.drain()
+                await asyncio.wait_for(proc.wait(), timeout=4.0)
+            except Exception:
+                try:
+                    proc.terminate()
+                    await asyncio.wait_for(proc.wait(), timeout=2.0)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+        FLASH_DAEMON["proc"] = None
+        FLASH_DAEMON["key"] = None
+        FLASH_DAEMON["label"] = ""
+        if log_list is not None:
+            log_list.append("🧹 Đã giải phóng Flash thường trú khỏi VRAM để nhường GPU!")
+    free_memory()
+
+
+async def ensure_flash_daemon(
+    mode: str,
+    staged: bool,
+    context_len: int,
+    label: str,
+    log_list: List[str],
+) -> asyncio.subprocess.Process:
+    key = (mode, staged, context_len)
+    proc = FLASH_DAEMON.get("proc")
+    if proc is not None and proc.returncode is None and FLASH_DAEMON.get("key") == key:
+        log_list.append(f"⚡ Dùng lại model Flash đang nóng sẵn trong VRAM ({label} · 0s chờ nạp)!")
+        return proc
+
+    await unload_flash_daemon(log_list if proc is not None else None)
+    daemon_path = ensure_daemon_script()
+    daemon_logs = WORK_DIR / "daemon_logs"
+    daemon_logs.mkdir(parents=True, exist_ok=True)
+
+    cmd = [
+        str(ACEMUSIC_PYTHON),
+        str(daemon_path),
+        "--models",
+        str(MODELS_DIR),
+        "--backend",
+        "pytorch",
+        "--log-dir",
+        str(daemon_logs),
+        "--lm-context",
+        str(context_len),
+    ]
+    if staged:
+        cmd.append("--staged")
+
+    if mode == "nanovllm_16":
+        cmd += ["--lm-backend", "nanovllm", "--bits", "16", "--lm-dtype", "float16"]
+    elif mode == "nanovllm_8":
+        cmd += ["--lm-backend", "nanovllm", "--bits", "8", "--lm-dtype", "float16"]
+    elif mode == "nanovllm_4":
+        cmd += ["--lm-backend", "nanovllm", "--bits", "4", "--lm-dtype", "float16"]
+    elif mode == "transformers_fp16":
+        cmd += ["--lm-backend", "transformers", "--lm-dtype", "float16"]
+    else:
+        cmd += ["--lm-backend", "transformers", "--lm-dtype", "bfloat16"]
+
+    env = make_acemusic_env()
+    mode_tag = "nối tiếp an toàn" if staged else "song song thường trú (LM + DiT giữ nóng)"
+    log_list.append(f"🔥 Khởi động Flash thường trú: {label} · {mode_tag}...")
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        cwd=str(REPO_DIR),
+        env=env,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+    assert proc.stdout is not None
+    boot_lines: List[str] = []
+    ready = False
+    while True:
+        raw = await proc.stdout.readline()
+        if not raw:
+            break
+        ln = raw.decode("utf-8", errors="replace").rstrip()
+        if not ln:
+            continue
+        if ln == "@@FLASH_READY@@":
+            ready = True
+            break
+        boot_lines.append(ln)
+        if any(k in ln.lower() for k in ("loading", "ready", "loaded", "error", "traceback", "oom", "nanovllm", "starting")):
+            log_list.append(ln[-240:])
+            if len(log_list) > 140:
+                del log_list[:-140]
+    if not ready:
+        rc = await proc.wait()
+        raise RuntimeError(f"Không khởi động được Flash daemon ({label}, code {rc}):\n" + "\n".join(boot_lines[-20:]))
+
+    FLASH_DAEMON["proc"] = proc
+    FLASH_DAEMON["key"] = key
+    FLASH_DAEMON["label"] = label
+    log_list.append(f"✅ Flash đã nóng sẵn trong VRAM ({label}) — các đoạn sau chạy tức thì 0s chờ nạp!")
+    return proc
 
 
 def ensure_hissyfilter_installed(log_list: List[str]) -> bool:
@@ -724,6 +1005,10 @@ async def run_sheetsage2_transcribe(
     if not (SHEETSAGE_ROOT / "SheetSage2" / "model.safetensors").is_file():
         raise RuntimeError("Chưa tải model SheetSage2 trong /content/acemusic_models/sheetsage2.")
 
+    # Nhường 100% VRAM cho SheetSage2 nếu Flash đang thường trú
+    async with FLASH_DAEMON_LOCK:
+        await unload_flash_daemon(job["logs"])
+
     ss_out = job_dir / "sheetsage2"
     ss_out.mkdir(parents=True, exist_ok=True)
     res_json = job_dir / "sheetsage2_result.json"
@@ -800,146 +1085,172 @@ async def invoke_acemusic_generate(
     if not (MODELS_DIR / "lm" / "config.json").is_file():
         raise RuntimeError("Chưa tải weights ACE-Music-V1-Flash trong /content/acemusic_models.")
 
-    runner_path = ensure_runner_script()
     eff_hissy = 0.0
     if hissy_strength > 0:
         if await asyncio.to_thread(ensure_hissyfilter_installed, job["logs"]):
             eff_hissy = hissy_strength
 
     sp = SAMPLING_PRESETS.get(sampling_preset, SAMPLING_PRESETS["strict"])
+    is_short = duration is not None and duration <= 120.0
+    ctx_len = 8192 if is_short else 20480
 
-    def build_cmd(backend_choice: str) -> List[str]:
-        runs_dir = job_dir / "flash_runs"
-        runs_dir.mkdir(parents=True, exist_ok=True)
-        cmd = [
-            str(ACEMUSIC_PYTHON),
-            str(runner_path),
-            "--models",
-            str(MODELS_DIR),
-            "--backend",
-            "pytorch",
-            "--staged",
-            "--caption",
-            caption,
-            "--lyrics",
-            lyrics,
-            "--language",
-            "vi",
-            "--steps",
-            str(dit_steps),
-            "--sampler",
-            sampler,
-            "--hissyfilter",
-            str(eff_hissy),
-            "--score-octaves",
-            str(score_octaves),
-            "--plan-temp",
-            str(sp["plan_temp"]),
-            "--music-temp",
-            str(sp["music_temp"]),
-            "--music-top-k",
-            str(sp["music_top_k"]),
-            "--music-top-p",
-            str(sp["music_top_p"]),
-            "--music-penalty",
-            str(sp["music_penalty"]),
-            "--music-window",
-            str(sp["music_window"]),
-            "--out",
-            str(runs_dir),
-        ]
-        if lock_caption:
-            cmd.append("--lock-caption")
-
-        if backend_choice == "transformers_bf16":
-            cmd += ["--lm-backend", "transformers", "--lm-dtype", "bfloat16"]
-        elif backend_choice == "transformers_fp16":
-            cmd += ["--lm-backend", "transformers", "--lm-dtype", "float16"]
-        elif backend_choice == "nanovllm_8":
-            cmd += ["--lm-backend", "nanovllm", "--bits", "8", "--lm-dtype", "float16"]
-        elif backend_choice == "nanovllm_4":
-            cmd += ["--lm-backend", "nanovllm", "--bits", "4", "--lm-dtype", "float16"]
-        else:
-            cmd += ["--lm-backend", "transformers", "--lm-dtype", "bfloat16"]
-
-        if duration is not None and duration >= 2.0:
-            d_val = round(min(600.0, float(duration)), 1)
-            cmd += ["--duration", str(d_val), "--max-duration", str(round(min(600.0, d_val + 2.0), 1))]
-        if seed is not None and seed >= 0:
-            cmd += ["--seed", str(seed)]
-        if score_path is not None and score_path.is_file():
-            cmd += ["--score", str(score_path)]
-        elif use_abc:
-            cmd.append("--abc")
-        return cmd
+    labels = {
+        "nanovllm_16": "NanoVLLM FP16 · 16-bit gốc (CUDA-Graph · T4 Tensor Core)",
+        "nanovllm_8": "NanoVLLM 8-bit FP16 (CUDA-Graph · Siêu nhanh)",
+        "nanovllm_4": "NanoVLLM 4-bit FP16",
+        "transformers_fp16": "Transformers FP16 (T4 Tensor Core)",
+        "transformers_bf16": "Transformers BF16 (Chuẩn tham chiếu)",
+    }
 
     job["logs"].append(
         f"🎯 Chế độ bám lời/nhịp: {sp['label']} "
         f"(T={sp['music_temp']}, top_k={sp['music_top_k']}, top_p={sp['music_top_p']}, pen={sp['music_penalty']})"
     )
     if duration is not None and duration >= 2.0:
-        max_toks = int(round((min(600.0, float(duration)) + 2.0) * 25))
-        job["logs"].append(f"🔒 Khóa cứng thời lượng: {duration:.1f}s (trần tối đa ~{max_toks} token, không thể chạy tràn)")
-
-    env = make_acemusic_env()
+        d_val = round(min(600.0, float(duration)), 1)
+        max_d_val = round(min(600.0, d_val + 2.0), 1)
+        max_toks = int(round(d_val * 25))
+        job["logs"].append(f"🔒 Khóa cứng thời lượng: {d_val:.1f}s (~{max_toks} token, không thể chạy tràn)")
+    else:
+        d_val = None
+        max_d_val = None
 
     def _progress_cb(line: str):
         lo = line.lower()
-        if "stage plan" in lo:
+        if "stage plan" in lo or "plan:" in lo:
             job["stage"] = "AI đang lập kế hoạch bài hát (BPM/Tone/Tiếng Việt)..."
             job["progress"] = max(job["progress"], 45)
         elif "stage abc" in lo:
             job["stage"] = "AI đang soạn bản nhạc ABC..."
             job["progress"] = max(job["progress"], 52)
-        elif "stage music" in lo:
-            job["stage"] = "AI đang sáng tác & hát giai điệu (LM 25 tok/s)..."
-            job["progress"] = max(job["progress"], 60)
-        elif "releasing the language model" in lo:
-            job["stage"] = f"Xong LM → DiT ({dit_steps} bước) + Decoder 48kHz + Hissyfilter..."
+        elif "music:" in lo or "stage music" in lo:
+            job["stage"] = "AI đang sáng tác & hát giai điệu (T4 Tensor Core)..."
+            job["progress"] = max(job["progress"], 62)
+        elif "releasing the language model" in lo or "window" in lo:
+            job["stage"] = f"Đang dựng âm thanh DiT ({dit_steps} bước) + Decoder 48kHz + Hissyfilter..."
             job["progress"] = max(job["progress"], 78)
         elif "saved " in lo and "music.wav" in lo:
             job["stage"] = "Đang hoàn tất file âm thanh 48kHz..."
             job["progress"] = max(job["progress"], 92)
 
-    modes_to_try = [lm_mode]
+    # Xây chuỗi cấu hình thử: ưu tiên chế độ thường trú song song (staged=False) cho đoạn ngắn để 0s reload + nhanh gấp 3x
+    attempts: List[Tuple[str, bool]] = []
+    if is_short:
+        attempts.append((lm_mode, False))
+    attempts.append((lm_mode, True))
     if lm_mode.startswith("nanovllm"):
-        modes_to_try.append("transformers_bf16")
+        attempts.append(("transformers_fp16", True))
+        attempts.append(("transformers_bf16", True))
+    elif lm_mode == "transformers_fp16":
+        attempts.append(("transformers_bf16", True))
 
-    last_tail = ""
-    for attempt_idx, mode in enumerate(modes_to_try):
-        label = {
-            "transformers_bf16": "Transformers BF16 (Chuẩn gốc · Giọng & cấu trúc tốt nhất)",
-            "transformers_fp16": "Transformers FP16",
-            "nanovllm_8": "NanoVLLM 8-bit FP16",
-            "nanovllm_4": "NanoVLLM 4-bit FP16",
-        }.get(mode, mode)
-        job["logs"].append(
-            f"▶️ [{time.strftime('%H:%M:%S')}] Chạy ACE Music V1 Flash ({label} | DiT {sampler} {dit_steps} bước | Hissyfilter={eff_hissy})..."
-        )
-        cmd = build_cmd(mode)
-        rc, tail = await run_subprocess_streaming(cmd, cwd=REPO_DIR, env=env, log_list=job["logs"], progress_cb=_progress_cb)
-        last_tail = tail
-        if rc == 0:
-            meta = parse_generate_json(tail) or {}
-            wav_path: Optional[Path] = None
-            if meta.get("session"):
-                cand = Path(meta["session"]) / "music.wav"
-                if cand.is_file():
-                    wav_path = cand
-            if wav_path is None:
-                found = sorted((job_dir / "flash_runs").rglob("music.wav"), key=lambda p: p.stat().st_mtime, reverse=True)
-                if found:
-                    wav_path = found[0]
-            if wav_path is not None:
-                return wav_path, meta
-        if attempt_idx + 1 < len(modes_to_try):
-            reason = " | ".join(ln.strip() for ln in tail.splitlines()[-4:] if ln.strip())[-260:]
-            job["logs"].append(
-                f"⚠️ {label} lỗi (code {rc}: {reason}) → tự động chuyển sang Transformers BF16 chuẩn gốc..."
-            )
-            free_memory()
+    runs_dir = job_dir / "flash_runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    req_payload = {
+        "cmd": "generate",
+        "out": str(runs_dir),
+        "caption": caption,
+        "lyrics": lyrics,
+        "duration": d_val,
+        "max_duration": max_d_val,
+        "seed": seed if (seed is not None and seed >= 0) else None,
+        "abc": bool(use_abc and not (score_path is not None and score_path.is_file())),
+        "score_path": str(score_path) if (score_path is not None and score_path.is_file()) else None,
+        "language": "vi",
+        "steps": dit_steps,
+        "sampler": sampler,
+        "hissyfilter": eff_hissy,
+        "score_semitones": 0,
+        "score_octaves": score_octaves,
+        "lock_caption": lock_caption,
+        "sampling": {
+            "plan": {
+                "temperature": sp["plan_temp"],
+                "top_k": 20,
+                "top_p": 0.85,
+                "penalty": 1.0,
+                "window": 0,
+            },
+            "music": {
+                "temperature": sp["music_temp"],
+                "top_k": sp["music_top_k"],
+                "top_p": sp["music_top_p"],
+                "penalty": sp["music_penalty"],
+                "window": sp["music_window"],
+            },
+        },
+    }
 
-    raise RuntimeError(f"ACE Music V1 Flash thất bại:\n{last_tail[-1800:]}")
+    last_err = ""
+    async with FLASH_DAEMON_LOCK:
+        for attempt_idx, (mode, staged_flag) in enumerate(attempts):
+            label = labels.get(mode, mode)
+            try:
+                proc = await ensure_flash_daemon(mode, staged_flag, ctx_len, label, job["logs"])
+                assert proc.stdin is not None and proc.stdout is not None
+                job["logs"].append(
+                    f"▶️ [{time.strftime('%H:%M:%S')}] Sinh nhạc V1 Flash ({label} | DiT {sampler} {dit_steps} bước | Hissyfilter={eff_hissy})..."
+                )
+                proc.stdin.write((json.dumps(req_payload, ensure_ascii=False) + "\n").encode("utf-8"))
+                await proc.stdin.drain()
+
+                result_obj: Optional[Dict[str, Any]] = None
+                tail_lines: List[str] = []
+                while True:
+                    raw = await proc.stdout.readline()
+                    if not raw:
+                        break
+                    ln = raw.decode("utf-8", errors="replace").rstrip()
+                    if not ln:
+                        continue
+                    if ln.startswith("@@FLASH_RESULT@@"):
+                        try:
+                            result_obj = json.loads(ln[len("@@FLASH_RESULT@@") :])
+                        except Exception as exc:
+                            result_obj = {"ok": False, "error": f"bad result json: {exc}"}
+                        break
+                    tail_lines.append(ln)
+                    if len(tail_lines) > 60:
+                        del tail_lines[:-60]
+                    if any(
+                        k in ln.lower()
+                        for k in (
+                            "stage ", "music:", "music finished", "plan:", "saved ", "dit", "decoder",
+                            "hissy", "error", "traceback", "oom", "out of memory", "session ",
+                            "loading", "releasing", "nanovllm", "tok/s",
+                        )
+                    ):
+                        job["logs"].append(ln[-260:])
+                        if len(job["logs"]) > 140:
+                            del job["logs"][:-140]
+                    _progress_cb(ln)
+
+                if result_obj and result_obj.get("ok"):
+                    wav_path: Optional[Path] = None
+                    if result_obj.get("session"):
+                        cand = Path(result_obj["session"]) / "music.wav"
+                        if cand.is_file():
+                            wav_path = cand
+                    if wav_path is None:
+                        found = sorted(runs_dir.rglob("music.wav"), key=lambda p: p.stat().st_mtime, reverse=True)
+                        if found:
+                            wav_path = found[0]
+                    if wav_path is not None:
+                        return wav_path, result_obj
+
+                err_msg = (result_obj or {}).get("error") or "\n".join(tail_lines[-10:]) or "daemon exited unexpectedly"
+                raise RuntimeError(err_msg)
+            except Exception as exc:
+                last_err = str(exc)
+                await unload_flash_daemon()
+                if attempt_idx + 1 < len(attempts):
+                    nxt_mode, nxt_staged = attempts[attempt_idx + 1]
+                    nxt_lbl = labels.get(nxt_mode, nxt_mode) + (" (nối tiếp)" if nxt_staged else "")
+                    job["logs"].append(
+                        f"⚠️ {label} lỗi ({last_err[-200:]}) → tự chuyển sang {nxt_lbl}..."
+                    )
+
+    raise RuntimeError(f"ACE Music V1 Flash thất bại:\n{last_err[-1800:]}")
 
 
 async def run_music_job(job_id: str, params: Dict[str, Any]) -> None:
@@ -1166,6 +1477,8 @@ def health() -> JSONResponse:
             vram_total = round(total_b / 1024**3, 2)
     except Exception:
         pass
+    proc = FLASH_DAEMON.get("proc")
+    is_warm = proc is not None and proc.returncode is None
     return JSONResponse(
         {
             "ok": True,
@@ -1173,6 +1486,8 @@ def health() -> JSONResponse:
             "vram_free_gb": vram_free,
             "vram_total_gb": vram_total,
             "flash_ready": (MODELS_DIR / "lm" / "config.json").is_file() and (MODELS_DIR / "dit" / "config.json").is_file(),
+            "flash_warm": is_warm,
+            "flash_engine": FLASH_DAEMON.get("label", "") if is_warm else "",
             "sheetsage2_ready": (SHEETSAGE_ROOT / "SheetSage2" / "model.safetensors").is_file(),
             "hissyfilter_ready": HISSY_PATH.is_file(),
         }
@@ -1180,9 +1495,10 @@ def health() -> JSONResponse:
 
 
 @app.post("/api/free")
-def api_free() -> JSONResponse:
-    free_memory()
-    return JSONResponse({"ok": True, "message": "Đã xả RAM & VRAM!"})
+async def api_free() -> JSONResponse:
+    async with FLASH_DAEMON_LOCK:
+        await unload_flash_daemon()
+    return JSONResponse({"ok": True, "message": "Đã đóng Flash thường trú & xả sạch RAM/VRAM!"})
 
 
 @app.post("/api/upload")
@@ -1588,6 +1904,9 @@ async def run_analyze_segments_job(job_id: str, params: Dict[str, Any]) -> None:
         title = params.get("title") or src_path.name
         max_sec = float(params.get("max_sec", 52.0))
 
+        async with FLASH_DAEMON_LOCK:
+            await unload_flash_daemon(job["logs"])
+
         # 1. Demucs tách Beat gốc 100% + Vocal sạch
         job["stage"] = "1/3 Tách Beat gốc & Vocal bằng Demucs..."
         job["progress"] = 18
@@ -1756,7 +2075,7 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
             seed=seed_val,
             score_path=score_path,
             use_abc=False,
-            lm_mode=str(params.get("lm_mode", "transformers_bf16")),
+            lm_mode=str(params.get("lm_mode", "nanovllm_16")),
             dit_steps=int(params.get("dit_steps", 32)),
             sampler=str(params.get("sampler", "ab3")),
             hissy_strength=float(params.get("hissyfilter", 1.0)),
@@ -1801,7 +2120,11 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
         job["logs"].append(f"❌ Lỗi Đoạn {seg_idx}: {e}")
     finally:
         free_memory()
-        job["logs"].append("🧹 Đã xả sạch RAM & VRAM!")
+        proc = FLASH_DAEMON.get("proc")
+        if proc is not None and proc.returncode is None:
+            job["logs"].append("🔥 Flash đang giữ nóng sẵn trong VRAM (0s nạp cho đoạn kế tiếp · tự xả khi cần GPU cho việc khác)!")
+        else:
+            job["logs"].append("🧹 Đã xả sạch RAM & VRAM!")
 
 
 SEEDVC_BATCH_CODE = r'''"""Batch singing voice conversion using Plachtaa/seed-vc with auto octave-lock & key-locked pitch correction."""
@@ -2345,6 +2668,8 @@ async def run_assemble_segments_job(job_id: str, params: Dict[str, Any]) -> None
         seg_beats: Dict[int, Path] = {}
 
         if need_demucs:
+            async with FLASH_DAEMON_LOCK:
+                await unload_flash_daemon(job["logs"])
             job["stage"] = f"1/3 Tách Vocal sạch từ {len(done_segs)} đoạn bằng Demucs..."
             job["progress"] = 20
             seg_wavs = [str(proj_dir / f"seg_{s['idx']:02d}_gen.wav") for s in done_segs]
@@ -2661,7 +2986,7 @@ async def api_segments_generate_one(
     style_preset: str = Form("vi_ballad_male"),
     custom_prompt: str = Form(""),
     strip_chords: str = Form("false"),
-    lm_mode: str = Form("transformers_bf16"),
+    lm_mode: str = Form("nanovllm_16"),
     dit_steps: int = Form(32),
     sampler: str = Form("ab3"),
     hissyfilter: float = Form(1.0),
@@ -2754,6 +3079,8 @@ async def run_whisper_project_job(job_id: str, pid: str) -> None:
     job = JOBS[job_id]
     proj_dir = SEG_PROJECTS_DIR / Path(pid).name
     try:
+        async with FLASH_DAEMON_LOCK:
+            await unload_flash_daemon(job["logs"])
         proj = load_seg_project(pid)
         vocals_wav = proj_dir / "vocals.wav"
         if not vocals_wav.is_file():
@@ -2797,4 +3124,71 @@ async def api_segments_whisper(project_id: str = Form(...)) -> JSONResponse:
         "error": None,
     }
     asyncio.create_task(run_whisper_project_job(job_id, project_id))
+    return JSONResponse({"ok": True, "job_id": job_id})
+
+
+async def run_transcribe_all_segments_job(job_id: str, pid: str) -> None:
+    """Chép trước toàn bộ bản nhạc ABC của các đoạn trong 1 lượt để Flash luôn giữ nóng 0s reload khi tạo Đoạn 1..N."""
+    job = JOBS[job_id]
+    started = time.time()
+    proj_dir = SEG_PROJECTS_DIR / Path(pid).name
+    try:
+        async with FLASH_DAEMON_LOCK:
+            await unload_flash_daemon(job["logs"])
+        proj = load_seg_project(pid)
+        segs = proj.get("segments", [])
+        todo = [
+            s for s in segs
+            if not ((proj_dir / f"seg_{s['idx']:02d}_raw.abc").is_file() and (proj_dir / f"seg_{s['idx']:02d}_raw.abc").stat().st_size > 20)
+        ]
+        if not todo:
+            job["logs"].append("✅ Tất cả các đoạn đã có sẵn bản nhạc ABC — sẵn sàng chạy Flash thường trú 0s chờ!")
+            job["result"] = proj
+            job["progress"] = 100
+            job["stage"] = "✅ Tất cả các đoạn đã có sẵn ABC!"
+            job["status"] = "done"
+            return
+
+        for k, s in enumerate(todo, 1):
+            idx = s["idx"]
+            seg_wav = proj_dir / f"seg_{idx:02d}_orig.wav"
+            seg_raw_abc = proj_dir / f"seg_{idx:02d}_raw.abc"
+            seg_work = proj_dir / f"seg_{idx:02d}_work"
+            seg_work.mkdir(parents=True, exist_ok=True)
+            job["stage"] = f"🎼 SheetSage2 đang chép sẵn ABC ({k}/{len(todo)}: Đoạn {idx})..."
+            job["progress"] = max(8, int(92 * (k - 1) / max(1, len(todo))))
+            _, abc_raw, _ = await run_sheetsage2_transcribe(seg_wav, seg_work, False, job)
+            seg_raw_abc.write_text(abc_raw, encoding="utf-8")
+            s["has_abc"] = True
+            save_seg_project(pid, proj)
+
+        elapsed = round(time.time() - started, 1)
+        job["logs"].append(
+            f"🎉 Đã chép sẵn ABC cho cả {len(todo)} đoạn trong {elapsed}s! Từ giờ Flash sẽ giữ nóng liên tục 0s nạp lại."
+        )
+        job["result"] = proj
+        job["progress"] = 100
+        job["stage"] = "✅ Đã chép sẵn ABC toàn bộ các đoạn!"
+        job["status"] = "done"
+    except Exception as e:
+        job["status"] = "error"
+        job["error"] = str(e)
+        job["logs"].append(f"❌ Lỗi chép ABC hàng loạt: {e}")
+    finally:
+        free_memory()
+
+
+@app.post("/api/segments/transcribe_all")
+async def api_segments_transcribe_all(project_id: str = Form(...)) -> JSONResponse:
+    job_id = f"{time.strftime('%H%M%S')}_{uuid.uuid4().hex[:6]}"
+    JOBS[job_id] = {
+        "id": job_id,
+        "status": "running",
+        "stage": "Đang chuẩn bị chép sẵn ABC tất cả đoạn...",
+        "progress": 5,
+        "logs": [f"[{time.strftime('%H:%M:%S')}] Bắt đầu chép sẵn ABC tất cả đoạn để Flash chạy thường trú 0s chờ nạp..."],
+        "result": None,
+        "error": None,
+    }
+    asyncio.create_task(run_transcribe_all_segments_job(job_id, project_id))
     return JSONResponse({"ok": True, "job_id": job_id})

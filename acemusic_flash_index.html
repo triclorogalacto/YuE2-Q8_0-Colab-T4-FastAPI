@@ -249,8 +249,9 @@
         <div class="card">
           <div class="card-title">
             <span id="segProjTitle">Dự án đang mở</span>
-            <div class="row" style="gap:6px;">
-              <button class="btn btn-soft" style="padding:4px 8px;font-size:11px;" onclick="runWhisperOnProject()">📝 Chép lời gốc</button>
+            <div class="row" style="gap:5px;">
+              <button class="btn btn-soft" style="padding:4px 7px;font-size:11px;" onclick="runTranscribeAllOnProject()">🎼 Chép sẵn ABC</button>
+              <button class="btn btn-soft" style="padding:4px 7px;font-size:11px;" onclick="runWhisperOnProject()">📝 Chép lời gốc</button>
               <span class="badge ok" id="segProjCount">0/0 đoạn</span>
             </div>
           </div>
@@ -273,6 +274,15 @@
           <div>
             <label for="segCustomPrompt">Mô tả phong cách bổ sung (tiếng Anh ngắn, có thể để trống)</label>
             <input type="text" id="segCustomPrompt" placeholder="VD: 72 BPM, warm emotional male vocal, piano & strings" />
+          </div>
+          <div>
+            <label for="segLm">⚡ Động cơ tăng tốc T4 (Giữ đủ 100% model · Giữ nóng 0s nạp lại)</label>
+            <select id="segLm">
+              <option value="nanovllm_16" selected>⚡ NanoVLLM FP16 · 16-bit gốc (Nhanh 3x · Không nén · Khuyên dùng)</option>
+              <option value="nanovllm_8">🚀 NanoVLLM 8-bit · Siêu nhanh 4–5x (Gọn VRAM)</option>
+              <option value="transformers_fp16">Transformers FP16 · Nhanh 2x (T4 Tensor Core)</option>
+              <option value="transformers_bf16">Transformers BF16 · Tham chiếu (Chậm nhất)</option>
+            </select>
           </div>
           <div class="grid2">
             <div>
@@ -500,11 +510,12 @@
         </div>
         <div class="grid2">
           <div>
-            <label for="coverLm">Độ chính xác LM</label>
+            <label for="coverLm">⚡ Động cơ LM</label>
             <select id="coverLm">
-              <option value="transformers_bf16" selected>BF16 Chuẩn gốc</option>
-              <option value="transformers_fp16">FP16</option>
-              <option value="nanovllm_8">NanoVLLM 8-bit</option>
+              <option value="nanovllm_16" selected>⚡ NanoVLLM FP16 · 16-bit gốc (Nhanh 3x)</option>
+              <option value="nanovllm_8">🚀 NanoVLLM 8-bit · Siêu nhanh</option>
+              <option value="transformers_fp16">Transformers FP16</option>
+              <option value="transformers_bf16">Transformers BF16 (Tham chiếu)</option>
             </select>
           </div>
           <div>
@@ -635,10 +646,12 @@
           </div>
         </div>
         <div>
-          <label for="t2mLm">Độ chính xác LM</label>
+          <label for="t2mLm">⚡ Động cơ LM</label>
           <select id="t2mLm">
-            <option value="transformers_bf16" selected>BF16 Chuẩn gốc</option>
-            <option value="transformers_fp16">FP16</option>
+            <option value="nanovllm_16" selected>⚡ NanoVLLM FP16 · 16-bit gốc (Nhanh 3x)</option>
+            <option value="nanovllm_8">🚀 NanoVLLM 8-bit · Siêu nhanh</option>
+            <option value="transformers_fp16">Transformers FP16</option>
+            <option value="transformers_bf16">Transformers BF16 (Tham chiếu)</option>
           </select>
         </div>
         <button class="btn btn-primary" id="btnT2m" onclick="startT2m()">✨ Tạo bài hát tiếng Việt (48kHz Studio)</button>
@@ -726,9 +739,10 @@
     try {
       const r = await fetch('/api/health', { cache: 'no-store' });
       const d = await r.json();
-      pill.textContent = d.flash_ready ? 'Sẵn sàng' : 'Thiếu model';
+      pill.textContent = d.flash_warm ? '🔥 Đang nóng' : (d.flash_ready ? 'Sẵn sàng' : 'Thiếu model');
       pill.className = 'pill ' + (d.flash_ready ? 'ok' : 'err');
-      info.textContent = `${d.gpu} · VRAM trống ${d.vram_free_gb}/${d.vram_total_gb} GB · SheetSage2 ${d.sheetsage2_ready ? '✓' : '✗'}`;
+      const warmTag = d.flash_warm ? ' · 🔥 Flash giữ nóng (0s chờ)' : '';
+      info.textContent = `${d.gpu} · VRAM trống ${d.vram_free_gb}/${d.vram_total_gb} GB${warmTag}`;
     } catch (e) {
       pill.textContent = 'Mất kết nối';
       pill.className = 'pill err';
@@ -915,7 +929,7 @@
           <div class="hist-head">
             <div>
               <div class="hist-title">Đoạn ${s.idx} · ${escapeHtml(s.time_label)} (${s.duration}s)</div>
-              <div class="hist-meta">~${s.phrase_count || '?'} cụm hát · ${(s.orig_lines || []).length} dòng Whisper</div>
+              <div class="hist-meta">~${s.phrase_count || '?'} cụm hát · ${(s.orig_lines || []).length} dòng Whisper · ${s.has_abc ? 'ABC ✓' : 'Chưa chép ABC'}</div>
             </div>
             <span class="badge ${isDone ? 'ok' : ''}">${isDone ? '✅ ĐÃ XONG' : 'CHỜ TẠO'}</span>
           </div>
@@ -943,7 +957,7 @@
             </select>
           </div>
           <button class="btn btn-primary" style="width:100%;padding:9px 12px;" data-seg-btn="${s.idx}" onclick="generateOneSeg(${s.idx})">
-            ${isDone ? `🔄 Hát lại Đoạn ${s.idx}` : `🎤 Tạo Đoạn ${s.idx} (~1–1.5p)`}
+            ${isDone ? `🔄 Hát lại Đoạn ${s.idx} (nhanh)` : `🎤 Tạo Đoạn ${s.idx}`}
           </button>
           ${isDone ? `
             <div style="background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.3);border-radius:10px;padding:8px;">
@@ -1027,6 +1041,23 @@
     }
   }
 
+  async function runTranscribeAllOnProject() {
+    if (!currentProject) return;
+    const fd = new FormData();
+    fd.append('project_id', currentProject.id);
+    try {
+      const r = await fetch('/api/segments/transcribe_all', { method: 'POST', body: fd });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.detail || 'Lỗi chép ABC');
+      pollSegJob(d.job_id, (proj) => {
+        showToast('🎼 Đã chép sẵn ABC tất cả đoạn! Từ giờ Flash giữ nóng 0s chờ nạp.');
+        renderSegProject(proj);
+      });
+    } catch (e) {
+      showToast('Lỗi: ' + e.message);
+    }
+  }
+
   async function runWhisperOnProject() {
     if (!currentProject) return;
     const fd = new FormData();
@@ -1059,7 +1090,7 @@
     fd.append('style_preset', document.getElementById('segStyle').value);
     fd.append('custom_prompt', document.getElementById('segCustomPrompt').value);
     fd.append('strip_chords', document.getElementById('segChords').value);
-    fd.append('lm_mode', 'transformers_bf16');
+    fd.append('lm_mode', document.getElementById('segLm')?.value || 'nanovllm_16');
     fd.append('dit_steps', steps || '32');
     fd.append('sampler', sampler || 'ab3');
     fd.append('hissyfilter', document.getElementById('segHissy').value);
