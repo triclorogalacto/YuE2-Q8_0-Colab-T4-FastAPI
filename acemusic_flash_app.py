@@ -1122,11 +1122,11 @@ async def invoke_acemusic_generate(
     )
     if duration is not None and duration >= 2.0:
         d_val = round(min(600.0, float(duration)), 1)
-        max_d_val = round(min(600.0, d_val + 4.0), 1)
+        max_d_val = round(min(600.0, d_val + 3.0), 1)
         max_toks = int(round(max_d_val * 25))
         job["logs"].append(
             f"🔒 Nhịp kế hoạch: {d_val:.1f}s · trần an toàn ngầm: {max_d_val:.1f}s "
-            f"(+4s đệm chống cắt câu cuối, không làm lặp câu đầu · tối đa {max_toks} token)"
+            f"(+3s chống cắt câu cuối + tự động cắt đuôi nếu LM lặp câu đầu · tối đa {max_toks} token)"
         )
     else:
         d_val = None
@@ -2010,6 +2010,142 @@ async def run_analyze_segments_job(job_id: str, params: Dict[str, Any]) -> None:
         job["logs"].append("🧹 Đã xả sạch RAM & VRAM!")
 
 
+def _strip_vi_tones(text: str) -> str:
+    import unicodedata
+
+    s = (text or "").lower().replace("đ", "d")
+    s = unicodedata.normalize("NFD", s)
+    s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
+    return re.sub(r"[^a-z0-9]+", "", s)
+
+
+def trim_audio_with_fade(src_wav: Path, dst_wav: Path, end_sec: float, fade_sec: float = 0.06) -> None:
+    dur = max(0.5, float(end_sec))
+    fade_st = max(0.0, dur - fade_sec)
+    tmp_out = dst_wav.with_suffix(".trim_tmp.wav")
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-i", str(src_wav),
+            "-t", f"{dur:.3f}",
+            "-af", f"afade=t=out:st={fade_st:.3f}:d={fade_sec:.3f}",
+            str(tmp_out),
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=True,
+    )
+    shutil.move(str(tmp_out), str(dst_wav))
+
+
+async def auto_trim_repeated_intro_tail(
+    *,
+    full_wav: Path,
+    out_wav: Path,
+    lyrics: str,
+    seg_dur: float,
+    log_list: List[str],
+) -> Optional[float]:
+    """Dùng faster-whisper (CPU int8 · 0 VRAM · ~1.5s) kiểm tra 8 giây cuối để tự cắt bỏ nếu V1 Flash lặp lại câu đầu."""
+    try:
+        full_dur = probe_audio_duration(full_wav)
+        if full_dur <= max(5.0, seg_dur - 1.0):
+            return None
+
+        # Lấy 3 từ đầu tiên của dòng lời hát đầu tiên (bỏ thẻ [Verse], [Chorus]...)
+        lyric_lines = [
+            re.sub(r"\[[^\]]*\]", " ", ln).strip()
+            for ln in (lyrics or "").splitlines()
+        ]
+        lyric_lines = [ln for ln in lyric_lines if re.search(r"[^\W\d_]", ln, flags=re.UNICODE)]
+        if not lyric_lines:
+            return None
+        first_words_raw = re.findall(r"[^\W\d_]+", lyric_lines[0], flags=re.UNICODE)[:4]
+        first_ascii = [_strip_vi_tones(w) for w in first_words_raw if _strip_vi_tones(w)]
+        if not first_ascii:
+            return None
+
+        # Nếu dòng cuối cùng của người dùng cũng mở đầu bằng đúng câu đầu thì chỉ kiểm tra phần vượt quá seg_dur
+        last_words_raw = re.findall(r"[^\W\d_]+", lyric_lines[-1], flags=re.UNICODE)[:3]
+        last_ascii = [_strip_vi_tones(w) for w in last_words_raw if _strip_vi_tones(w)]
+        same_as_last = len(first_ascii) >= 2 and last_ascii[:2] == first_ascii[:2]
+
+        tail_start = max(0.0, round(seg_dur - 5.0, 2))
+        helper = (
+            "import json, subprocess, sys\n"
+            "import numpy as np\n"
+            "from faster_whisper import WhisperModel\n"
+            "wav, start_s = sys.argv[1], float(sys.argv[2])\n"
+            "raw = subprocess.check_output([\n"
+            "    'ffmpeg', '-v', 'error', '-ss', str(start_s), '-i', wav,\n"
+            "    '-ac', '1', '-ar', '16000', '-f', 'f32le', 'pipe:1'\n"
+            "])\n"
+            "audio = np.frombuffer(raw, dtype=np.float32).copy()\n"
+            "model = WhisperModel('small', device='cpu', compute_type='int8')\n"
+            "segs, _ = model.transcribe(audio, language='vi', word_timestamps=True, vad_filter=False, beam_size=1)\n"
+            "words = []\n"
+            "for s in segs:\n"
+            "    for w in (s.words or []):\n"
+            "        t = (w.word or '').strip()\n"
+            "        if t:\n"
+            "            words.append({'s': round(start_s + float(w.start), 3), 'e': round(start_s + float(w.end), 3), 'w': t})\n"
+            "print(json.dumps(words, ensure_ascii=False))\n"
+        )
+        proc = await asyncio.create_subprocess_exec(
+            "python3", "-c", helper, str(full_wav), str(tail_start),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        out_b, _ = await asyncio.wait_for(proc.communicate(), timeout=45.0)
+        if proc.returncode != 0 or not out_b:
+            return None
+
+        words = json.loads(out_b.decode("utf-8", errors="ignore").strip().splitlines()[-1])
+        if not words:
+            return None
+
+        # Chuẩn hóa từ Whisper đã nghe được ở phần đuôi
+        norm_w = [(float(x["s"]), float(x["e"]), x["w"], _strip_vi_tones(x["w"])) for x in words]
+        min_loop_t = seg_dur if same_as_last else max(tail_start + 1.0, seg_dur - 1.8)
+
+        loop_idx = None
+        for i, (ws, we, wraw, wasc) in enumerate(norm_w):
+            if ws < min_loop_t or not wasc:
+                continue
+            # Khớp 2 từ liên tiếp của câu đầu (vd: "da bao", "hom nay", "thinh thoang")
+            if len(first_ascii) >= 2 and i + 1 < len(norm_w):
+                next_asc = norm_w[i + 1][3]
+                if wasc == first_ascii[0] and (
+                    next_asc == first_ascii[1]
+                    or (i + 2 < len(norm_w) and norm_w[i + 2][3] == first_ascii[1])
+                ):
+                    loop_idx = i
+                    break
+            # Hoặc chỉ lặp đúng 1 chữ đầu ở sát mép cuối file sau khoảng nghỉ >= 0.22s
+            if ws >= max(seg_dur - 0.6, full_dur - 1.6) and wasc == first_ascii[0]:
+                prev_gap = (ws - norm_w[i - 1][1]) if i > 0 else 1.0
+                if prev_gap >= 0.22:
+                    loop_idx = i
+                    break
+
+        if loop_idx is None:
+            return None
+
+        loop_start = norm_w[loop_idx][0]
+        prev_end = norm_w[loop_idx - 1][1] if loop_idx > 0 else max(0.0, loop_start - 0.1)
+        cut_t = min(loop_start - 0.05, prev_end + 0.32)
+        cut_t = max(seg_dur * 0.65, min(full_dur - 0.15, round(cut_t, 2)))
+        if cut_t >= full_dur - 0.15:
+            return None
+
+        await asyncio.to_thread(trim_audio_with_fade, full_wav, out_wav, cut_t, 0.06)
+        snippet = " ".join(x[2] for x in norm_w[loop_idx : loop_idx + 4])
+        log_list.append(
+            f"✂️ Đã phát hiện & tự cắt bỏ đoạn lặp câu đầu (\"{snippet}\" lúc {loop_start:.1f}s) → cắt gọn còn {cut_t:.2f}s (còn nút cắt/khôi phục ngay dưới trình phát)!"
+        )
+        return cut_t
+    except Exception:
+        return None
+
+
 async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
     job = JOBS[job_id]
     started = time.time()
@@ -2108,12 +2244,23 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
         elif stop_reason == "length":
             job["logs"].append("⚠️ LM chạm trần an toàn (length) — nếu câu cuối vẫn thiếu chữ, hãy chọn Đệm đuôi +0.8s!")
 
-        # 3. Lưu WAV 48kHz & MP3 320k cho đoạn này
-        job["stage"] = f"3/3 Lưu Đoạn {seg_idx} (48kHz)..."
-        job["progress"] = 94
+        # 3. Lưu bản gốc đầy đủ + Tự động kiểm tra & cắt bỏ đoạn lặp câu đầu (0 VRAM, ~1.5s trên CPU)
+        job["stage"] = f"3/3 Kiểm tra lặp câu đầu & Lưu Đoạn {seg_idx} (48kHz)..."
+        job["progress"] = 92
+        full_wav = proj_dir / f"seg_{seg_idx:02d}_gen_full.wav"
         out_wav = proj_dir / f"seg_{seg_idx:02d}_gen.wav"
         out_mp3 = proj_dir / f"seg_{seg_idx:02d}_gen.mp3"
-        shutil.copy2(wav_src, out_wav)
+        shutil.copy2(wav_src, full_wav)
+        shutil.copy2(full_wav, out_wav)
+
+        trimmed_at = await auto_trim_repeated_intro_tail(
+            full_wav=full_wav,
+            out_wav=out_wav,
+            lyrics=lyrics,
+            seg_dur=seg_dur,
+            log_list=job["logs"],
+        )
+
         await asyncio.to_thread(convert_wav_to_mp3, out_wav, out_mp3)
         shutil.rmtree(seg_work_dir / "flash_runs", ignore_errors=True)
 
@@ -2128,6 +2275,7 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
                 s["gen_mp3"] = f"/files/seg_projects/{pid}/seg_{seg_idx:02d}_gen.mp3"
                 s["gen_wav"] = str(out_wav)
                 s["gen_duration"] = probe_audio_duration(out_mp3)
+                s["auto_trimmed_at"] = trimmed_at
                 break
         save_seg_project(pid, proj)
 
@@ -3215,3 +3363,40 @@ async def api_segments_transcribe_all(project_id: str = Form(...)) -> JSONRespon
     }
     asyncio.create_task(run_transcribe_all_segments_job(job_id, project_id))
     return JSONResponse({"ok": True, "job_id": job_id})
+
+
+@app.post("/api/segments/trim_tail")
+async def api_segments_trim_tail(
+    project_id: str = Form(...),
+    seg_idx: int = Form(...),
+    trim_sec: float = Form(0.5),
+    reset: str = Form("false"),
+) -> JSONResponse:
+    """Cắt nhanh đuôi lặp của đoạn (0.2s, không cần tạo lại) hoặc khôi phục bản đầy đủ."""
+    pid = Path(project_id).name
+    proj_dir = SEG_PROJECTS_DIR / pid
+    proj = load_seg_project(pid)
+    seg = next((s for s in proj.get("segments", []) if s["idx"] == seg_idx), None)
+    if seg is None:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy Đoạn {seg_idx}.")
+
+    out_wav = proj_dir / f"seg_{seg_idx:02d}_gen.wav"
+    out_mp3 = proj_dir / f"seg_{seg_idx:02d}_gen.mp3"
+    full_wav = proj_dir / f"seg_{seg_idx:02d}_gen_full.wav"
+    if not out_wav.is_file():
+        raise HTTPException(status_code=400, detail=f"Đoạn {seg_idx} chưa có file âm thanh để cắt.")
+    if not full_wav.is_file():
+        shutil.copy2(out_wav, full_wav)
+
+    if reset.lower() == "true":
+        shutil.copy2(full_wav, out_wav)
+    else:
+        cur_dur = probe_audio_duration(out_wav)
+        new_dur = round(max(1.5, cur_dur - max(0.1, min(10.0, float(trim_sec)))), 2)
+        await asyncio.to_thread(trim_audio_with_fade, out_wav, out_wav, new_dur, 0.06)
+
+    await asyncio.to_thread(convert_wav_to_mp3, out_wav, out_mp3)
+    seg["gen_duration"] = probe_audio_duration(out_mp3)
+    save_seg_project(pid, proj)
+    return JSONResponse({"ok": True, "project": proj, "gen_duration": seg["gen_duration"]})
+
