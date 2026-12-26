@@ -209,18 +209,18 @@
         </div>
         <div class="grid2">
           <div>
-            <label for="coverMode">Chép nhạc SheetSage2</label>
+            <label for="coverMode">Chế độ bản nhạc ABC</label>
             <select id="coverMode">
-              <option value="false" selected>Giai điệu + Hợp âm (Chuẩn)</option>
-              <option value="true">Chỉ giữ giai điệu (Phối mới)</option>
+              <option value="true" selected>Chỉ giữ giai điệu (Phối mới hay hơn)</option>
+              <option value="false">Giai điệu + Hợp âm gốc</option>
             </select>
           </div>
           <div>
             <label for="coverDur">Thời lượng bài hát</label>
             <select id="coverDur">
-              <option value="auto" selected>Tự động khớp bài gốc</option>
+              <option value="auto" selected>Tự động khớp bài gốc (Đủ cấu trúc)</option>
               <option value="model">AI tự cân theo lời</option>
-              <option value="90">90 giây (Thử nhanh)</option>
+              <option value="90">90 giây (Thử nhanh · tự cắt ABC)</option>
               <option value="150">2 phút 30 giây</option>
               <option value="210">3 phút 30 giây</option>
               <option value="270">4 phút 30 giây</option>
@@ -235,7 +235,7 @@
       </div>
 
       <div class="card">
-        <div class="card-title"><span>2. Lời tiếng Việt & Phong cách hát</span></div>
+        <div class="card-title"><span>2. Lời tiếng Việt & Chất lượng Studio</span></div>
         <div>
           <label for="coverStyle">Phong cách phối khí & giọng hát</label>
           <select id="coverStyle">
@@ -249,35 +249,61 @@
           </select>
         </div>
         <div>
-          <label for="coverCustomPrompt">Ghi chú thêm phong cách (nên viết tiếng Anh ngắn, có thể bỏ trống)</label>
-          <input type="text" id="coverCustomPrompt" placeholder="VD: 72 BPM, slow emotional piano strings, soulful baritone" />
+          <label for="coverCustomPrompt">Ghi chú thêm phong cách (tiếng Anh ngắn, có thể bỏ trống)</label>
+          <input type="text" id="coverCustomPrompt" placeholder="VD: 72 BPM, warm piano & cello, soaring emotional chorus" />
         </div>
         <div>
-          <label for="coverLyrics">Lời bài hát tiếng Việt (mỗi câu 1 dòng, hỗ trợ [Verse], [Chorus], [Bridge])</label>
-          <textarea id="coverLyrics" placeholder="[Verse 1]&#10;Đã bao mùa đông sau khi chia tay&#10;Hôm nay là ngày thứ mấy&#10;...&#10;[Chorus]&#10;..."></textarea>
-          <div class="hint">Mẹo: Chia thẻ <code>[Verse]</code>, <code>[Chorus]</code>, <code>[Bridge]</code> riêng từng dòng để V1 Flash lên cao trào đúng chỗ.</div>
+          <label for="coverLyrics">Lời bài hát tiếng Việt (chia rõ [Intro], [Verse 1], [Pre-Chorus], [Chorus], [Interlude], [Bridge])</label>
+          <textarea id="coverLyrics" placeholder="[Intro]&#10;&#10;[Verse 1]&#10;Đã bao mùa đông sau khi chia tay&#10;Hôm nay là ngày thứ mấy&#10;...&#10;[Chorus]&#10;..."></textarea>
+          <div class="hint">Mẹo chuẩn cấu trúc: Nếu chỉ test <code>90 giây</code>, chỉ nên dán phần <code>[Verse 1] + [Chorus 1]</code> để lời khớp đúng 90 giây. Chạy cả bài thì để <b>Tự động khớp bài gốc</b> + ghi rõ <code>[Interlude]</code> giữa các đoạn!</div>
         </div>
         <div class="grid2">
           <div>
-            <label for="coverLm">Động cơ AI (T4 15GB)</label>
-            <select id="coverLm">
-              <option value="nanovllm_8" selected>NanoVLLM 8-bit (Nhanh · Chuẩn)</option>
-              <option value="nanovllm_4">NanoVLLM 4-bit (Siêu nhẹ)</option>
-              <option value="transformers">Transformers FP16 (An toàn)</option>
+            <label for="coverDit">Chất lượng giọng & phối (DiT)</label>
+            <select id="coverDit">
+              <option value="32:ab3" selected>32 bước · AB3 (Cao · Khuyên dùng)</option>
+              <option value="50:midpoint">50 bước · Midpoint (Studio tối đa)</option>
+              <option value="16:midpoint">16 bước · Midpoint (Nhanh)</option>
             </select>
           </div>
           <div>
-            <label for="coverSeed">Hạt giống (Seed)</label>
-            <select id="coverSeed">
-              <option value="random" selected>Ngẫu nhiên mỗi lần</option>
-              <option value="42">Cố định · 42</option>
-              <option value="100">Cố định · 100</option>
-              <option value="777">Cố định · 777</option>
-              <option value="2026">Cố định · 2026</option>
+            <label for="coverHissy">Lọc rè giọng (Hissyfilter)</label>
+            <select id="coverHissy">
+              <option value="1.0" selected>Bật 100% · Sạch trong (Khuyên dùng)</option>
+              <option value="0.7">Nhẹ 70%</option>
+              <option value="0">Tắt</option>
             </select>
           </div>
         </div>
-        <button class="btn btn-primary" id="btnCover" onclick="startCover()">🎵 Bắt đầu Cover tiếng Việt (48kHz)</button>
+        <div class="grid2">
+          <div>
+            <label for="coverLm">Độ chính xác LM (T4)</label>
+            <select id="coverLm">
+              <option value="transformers_bf16" selected>BF16 Chuẩn gốc (Giọng & cấu trúc tốt nhất)</option>
+              <option value="transformers_fp16">FP16 (Nhẹ hơn)</option>
+              <option value="nanovllm_8">NanoVLLM 8-bit (Thử tăng tốc)</option>
+            </select>
+          </div>
+          <div>
+            <label for="coverOctave">Đổi quãng giọng hát</label>
+            <select id="coverOctave">
+              <option value="0" selected>Giữ nguyên quãng bài gốc</option>
+              <option value="1">+1 Quãng tám (Đổi sang giọng Nữ)</option>
+              <option value="-1">-1 Quãng tám (Đổi sang giọng Nam)</option>
+            </select>
+          </div>
+        </div>
+        <div>
+          <label for="coverSeed">Hạt giống (Seed)</label>
+          <select id="coverSeed">
+            <option value="random" selected>Ngẫu nhiên mỗi lần</option>
+            <option value="42">Cố định · 42</option>
+            <option value="100">Cố định · 100</option>
+            <option value="777">Cố định · 777</option>
+            <option value="2026">Cố định · 2026</option>
+          </select>
+        </div>
+        <button class="btn btn-primary" id="btnCover" onclick="startCover()">🎵 Bắt đầu Cover tiếng Việt (48kHz Studio)</button>
       </div>
 
       <div class="card progress-wrap" id="coverProgWrap">
@@ -346,11 +372,29 @@
         </div>
         <div class="grid2">
           <div>
-            <label for="t2mLm">Động cơ AI (T4)</label>
+            <label for="t2mDit">Chất lượng (DiT)</label>
+            <select id="t2mDit">
+              <option value="32:ab3" selected>32 bước · AB3 (Cao)</option>
+              <option value="50:midpoint">50 bước · Studio</option>
+              <option value="16:midpoint">16 bước · Nhanh</option>
+            </select>
+          </div>
+          <div>
+            <label for="t2mHissy">Lọc rè (Hissyfilter)</label>
+            <select id="t2mHissy">
+              <option value="1.0" selected>Bật 100%</option>
+              <option value="0.7">Nhẹ 70%</option>
+              <option value="0">Tắt</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid2">
+          <div>
+            <label for="t2mLm">Độ chính xác LM</label>
             <select id="t2mLm">
-              <option value="nanovllm_8" selected>NanoVLLM 8-bit (Nhanh)</option>
-              <option value="nanovllm_4">NanoVLLM 4-bit (Siêu nhẹ)</option>
-              <option value="transformers">Transformers FP16 (An toàn)</option>
+              <option value="transformers_bf16" selected>BF16 Chuẩn gốc</option>
+              <option value="transformers_fp16">FP16</option>
+              <option value="nanovllm_8">NanoVLLM 8-bit</option>
             </select>
           </div>
           <div>
@@ -363,7 +407,7 @@
             </select>
           </div>
         </div>
-        <button class="btn btn-primary" id="btnT2m" onclick="startT2m()">✨ Tạo bài hát tiếng Việt (48kHz)</button>
+        <button class="btn btn-primary" id="btnT2m" onclick="startT2m()">✨ Tạo bài hát tiếng Việt (48kHz Studio)</button>
       </div>
 
       <div class="card progress-wrap" id="t2mProgWrap">
@@ -565,6 +609,7 @@
         title = found.title;
       }
     }
+    const [cSteps, cSampler] = (document.getElementById('coverDit').value || '32:ab3').split(':');
     const fd = new FormData();
     fd.append('mode', 'cover');
     fd.append('src_path', uploadedCover ? uploadedCover.path : '');
@@ -578,6 +623,10 @@
     fd.append('lyrics', lyrics);
     fd.append('duration_choice', document.getElementById('coverDur').value);
     fd.append('lm_mode', document.getElementById('coverLm').value);
+    fd.append('dit_steps', cSteps || '32');
+    fd.append('sampler', cSampler || 'ab3');
+    fd.append('hissyfilter', document.getElementById('coverHissy').value);
+    fd.append('score_octaves', document.getElementById('coverOctave').value);
     fd.append('seed_choice', document.getElementById('coverSeed').value);
 
     try {
@@ -596,6 +645,7 @@
       showToast('Hãy nhập lời bài hát tiếng Việt!');
       return;
     }
+    const [tSteps, tSampler] = (document.getElementById('t2mDit').value || '32:ab3').split(':');
     const fd = new FormData();
     fd.append('mode', 't2m');
     fd.append('title', document.getElementById('t2mTitle').value.trim() || 'Bài hát Việt (V1 Flash)');
@@ -605,6 +655,9 @@
     fd.append('duration_choice', document.getElementById('t2mDur').value);
     fd.append('use_abc', document.getElementById('t2mAbc').value);
     fd.append('lm_mode', document.getElementById('t2mLm').value);
+    fd.append('dit_steps', tSteps || '32');
+    fd.append('sampler', tSampler || 'ab3');
+    fd.append('hissyfilter', document.getElementById('t2mHissy').value);
     fd.append('seed_choice', document.getElementById('t2mSeed').value);
 
     try {
