@@ -882,9 +882,17 @@ async def run_music_job(job_id: str, params: Dict[str, Any]) -> None:
 
         if meta.get("plan"):
             p = meta["plan"]
-            job["logs"].append(
-                f"📋 Kế hoạch AI: lang={p.get('language')} · BPM={p.get('bpm')} · key={p.get('keyscale')} · dur={p.get('duration')}s"
-            )
+            if isinstance(p, dict):
+                job["logs"].append(
+                    f"📋 Kế hoạch AI: lang={p.get('language')} · BPM={p.get('bpm')} · key={p.get('keyscale')} · dur={p.get('duration')}s"
+                )
+            elif isinstance(p, str):
+                def _grab(k: str) -> str:
+                    m = re.search(rf"^{k}:\s*([^\n]+)", p, re.M)
+                    return m.group(1).strip() if m else "?"
+                job["logs"].append(
+                    f"📋 Kế hoạch AI: lang={_grab('language')} · BPM={_grab('bpm')} · key={_grab('keyscale')} · dur={_grab('duration')}s"
+                )
 
         job["stage"] = "3/3 Xuất file WAV 48kHz & MP3 320kbps..."
         job["progress"] = 94
