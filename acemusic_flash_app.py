@@ -1411,21 +1411,24 @@ def detect_vocal_segments(
 
 
 async def run_whisper_on_vocals(vocals_wav: Path, out_json: Path, log_list: List[str]) -> List[Dict[str, Any]]:
-    """Chạy faster-whisper trong subprocess riêng (tự xả 100% VRAM), giải mã bằng ffmpeg để không phụ thuộc PyAV."""
+    """Chạy faster-whisper trong subprocess riêng (tự xả VRAM), giải mã bằng ffmpeg và tự fallback CPU int8 nếu CUDA/cuDNN lệch phiên bản."""
     helper = (
         "import json, subprocess, sys\n"
         "import numpy as np\n"
-        "import torch\n"
         "from faster_whisper import WhisperModel\n"
         "raw = subprocess.check_output([\n"
         "    'ffmpeg', '-y', '-i', sys.argv[1], '-ar', '16000', '-ac', '1', '-f', 'f32le', '-'\n"
         "], stderr=subprocess.DEVNULL)\n"
         "audio = np.frombuffer(raw, dtype=np.float32).copy()\n"
-        "dev = 'cuda' if torch.cuda.is_available() else 'cpu'\n"
-        "ct = 'float16' if dev == 'cuda' else 'int8'\n"
-        "m = WhisperModel('small', device=dev, compute_type=ct)\n"
-        "segs, info = m.transcribe(audio, vad_filter=True, beam_size=3)\n"
-        "out = {'language': info.language, 'lines': [{'start': round(s.start, 2), 'end': round(s.end, 2), 'text': s.text.strip()} for s in segs if s.text.strip()]}\n"
+        "def run_once(dev, ct):\n"
+        "    m = WhisperModel('small', device=dev, compute_type=ct)\n"
+        "    segs, info = m.transcribe(audio, vad_filter=True, beam_size=3)\n"
+        "    lines = [{'start': round(s.start, 2), 'end': round(s.end, 2), 'text': s.text.strip()} for s in segs if s.text.strip()]\n"
+        "    return {'language': info.language, 'device': dev, 'lines': lines}\n"
+        "try:\n"
+        "    out = run_once('cuda', 'float16')\n"
+        "except Exception:\n"
+        "    out = run_once('cpu', 'int8')\n"
         "open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=False, indent=2))\n"
     )
     proc = await asyncio.create_subprocess_exec(
@@ -1439,13 +1442,16 @@ async def run_whisper_on_vocals(vocals_wav: Path, out_json: Path, log_list: List
     )
     out_b, _ = await proc.communicate()
     if proc.returncode != 0 or not out_json.is_file():
-        tail = (out_b or b"").decode("utf-8", errors="replace")[-400:]
-        log_list.append(f"⚠️ Whisper không chạy được ({tail.strip()[:160]}) — vẫn chia đoạn chuẩn theo khoảng lặng vocal!")
+        lines_err = [ln.strip() for ln in (out_b or b"").decode("utf-8", errors="replace").splitlines() if ln.strip()]
+        err_msg = lines_err[-1] if lines_err else f"code {proc.returncode}"
+        log_list.append(f"⚠️ Whisper không chạy được ({err_msg[:200]}) — vẫn chia đoạn chuẩn theo khoảng lặng vocal!")
         return []
     try:
         data = json.loads(out_json.read_text(encoding="utf-8"))
         lines = data.get("lines") or []
-        log_list.append(f"📝 Whisper nhận diện {len(lines)} câu gốc (ngôn ngữ: {data.get('language', '?')}) — đã xả VRAM!")
+        log_list.append(
+            f"📝 Whisper nhận diện {len(lines)} câu gốc (ngôn ngữ: {data.get('language', '?')}, {data.get('device', 'cpu')}) — đã xả VRAM!"
+        )
         return lines
     except Exception:
         return []
