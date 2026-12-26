@@ -84,7 +84,7 @@ SAMPLING_PRESETS: Dict[str, Dict[str, Any]] = {
         "music_temp": 0.65,
         "music_top_k": 30,
         "music_top_p": 0.85,
-        "music_penalty": 1.05,
+        "music_penalty": 1.02,
         "music_window": 32,
     },
     "balanced": {
@@ -803,19 +803,23 @@ def compute_vocal_active_bars(
         frames = mono[: n_frames * hop].reshape(n_frames, hop)
         rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
         peak = float(np.percentile(rms, 98))
-        thresh = max(1e-4, peak * (10.0 ** (-28.0 / 20.0)))
+        thresh = max(1e-4, peak * (10.0 ** (-38.0 / 20.0)))
 
         flags: List[bool] = []
         for b in range(num_bars):
+            # Luôn bảo vệ 2 ô nhịp cuối để không bao giờ xóa nhầm tiếng ngân nhẹ cuối đoạn
+            if b >= num_bars - 2:
+                flags.append(True)
+                continue
             f0 = int(round((b * sec_per_bar) / 0.02))
             f1 = int(round(((b + 1) * sec_per_bar) / 0.02))
             f0 = max(0, min(n_frames, f0))
             f1 = max(f0, min(n_frames, f1))
             if f1 <= f0:
-                flags.append(False)
+                flags.append(True)
             else:
                 active_ratio = float(np.mean(rms[f0:f1] >= thresh))
-                flags.append(active_ratio >= 0.08)
+                flags.append(active_ratio >= 0.04)
         # An toàn: nếu Demucs lỡ lọc quá tay (<20% ô có tiếng) thì bỏ qua để không xóa nhầm giọng hát
         if sum(flags) < max(1, int(num_bars * 0.2)):
             return None
@@ -1517,7 +1521,7 @@ async def run_music_job(job_id: str, params: Dict[str, Any]) -> None:
                 strip_ins=melody_only,
                 target_duration=target_dur,
                 source_duration=detected_dur,
-                append_ending_rest=True,
+                append_ending_rest=False,
             )
             score_path = job_dir / "score.abc"
             score_path.write_text(proc_abc, encoding="utf-8")
@@ -2246,8 +2250,9 @@ async def auto_trim_repeated_intro_tail(
             return None
 
         # Nếu dòng cuối cùng của người dùng cũng mở đầu bằng đúng câu đầu thì chỉ kiểm tra phần vượt quá seg_dur
-        last_words_raw = re.findall(r"[^\W\d_]+", lyric_lines[-1], flags=re.UNICODE)[:3]
-        last_ascii = [_strip_vi_tones(w) for w in last_words_raw if _strip_vi_tones(w)]
+        last_line_words = re.findall(r"[^\W\d_]+", lyric_lines[-1], flags=re.UNICODE)
+        last_ascii = [_strip_vi_tones(w) for w in last_line_words[:3] if _strip_vi_tones(w)]
+        last_word_ascii = _strip_vi_tones(last_line_words[-1]) if last_line_words else ""
         same_as_last = len(first_ascii) >= 2 and last_ascii[:2] == first_ascii[:2]
 
         tail_start = max(0.0, round(seg_dur - 5.0, 2))
@@ -2300,10 +2305,10 @@ async def auto_trim_repeated_intro_tail(
                 ):
                     loop_idx = i
                     break
-            # Hoặc chỉ lặp đúng 1 chữ đầu ở sát mép cuối file sau khoảng nghỉ >= 0.22s
-            if ws >= max(seg_dur - 0.6, full_dur - 1.6) and wasc == first_ascii[0]:
+            # Hoặc chỉ lặp đúng 1 chữ đầu ở phần vượt quá seg_dur (không trùng chữ cuối thật để không cắt nhầm tiếng ngân!)
+            if ws >= max(seg_dur + 0.15, full_dur - 1.5) and wasc == first_ascii[0] and wasc != last_word_ascii:
                 prev_gap = (ws - norm_w[i - 1][1]) if i > 0 else 1.0
-                if prev_gap >= 0.22:
+                if prev_gap >= 0.25:
                     loop_idx = i
                     break
 
@@ -2360,7 +2365,7 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
             seg_raw_abc.write_text(abc_raw, encoding="utf-8")
             seg["has_abc"] = True
 
-        # Xóa bè nhạc cụ V:Ins + Lọc nốt nhạc cụ lọt vào V:Vocal bằng vocals.wav Demucs + Thêm ô nghỉ kết z8 chống lặp & giữ tiếng ngân
+        # Xóa bè nhạc cụ V:Ins + Lọc nhạc cụ ở các ô thực sự im tiếng (bảo vệ 2 ô cuối & tiếng ngân!) + KHÔNG chèn ô nghỉ ép ngắt z8
         strip_chords = bool(params.get("strip_chords", False))
         seg_dur = float(seg["duration"])
         raw_info = parse_abc_info(abc_raw)
@@ -2378,17 +2383,15 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
             strip_chords=strip_chords,
             strip_ins=True,
             vocal_active_bars=vocal_active_bars,
-            append_ending_rest=True,
+            append_ending_rest=False,
         )
         score_path = seg_work_dir / "score.abc"
         score_path.write_text(proc_abc, encoding="utf-8")
         chord_note = "đã bỏ hợp âm" if strip_chords else "giữ hợp âm gốc neo nhịp"
-        extra_notes: List[str] = []
+        extra_notes: List[str] = ["giữ trọn nốt ngân cuối đoạn"]
         if abc_info.get("bleed_bars_cleaned", 0) > 0:
-            extra_notes.append(f"lọc {abc_info['bleed_bars_cleaned']} ô nhạc cụ lọt vào V:Vocal (Demucs)")
-        if abc_info.get("ending_rest_added"):
-            extra_notes.append(f"+1 ô nghỉ kết z ({abc_info['ending_rest_sec']}s báo dừng hát & giữ tiếng ngân)")
-        extra_suffix = (" · " + " · ".join(extra_notes)) if extra_notes else ""
+            extra_notes.append(f"lọc {abc_info['bleed_bars_cleaned']} ô nhạc cụ im tiếng đầu/giữa (Demucs)")
+        extra_suffix = " · " + " · ".join(extra_notes)
         job["logs"].append(
             f"🎼 Đoạn {seg_idx} [{seg['time_label']} · {seg['duration']}s]: "
             f"Tone={abc_info['key'] or '?'} · BPM={abc_info['bpm']} · xóa bè V:Ins · {chord_note}{extra_suffix}"
@@ -2407,15 +2410,13 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
         job["logs"].append(density_msg)
 
         # 2. Chạy ACE Music V1 Flash cho đúng đoạn ngắn này (~1–1.5 phút!)
-        # Nếu đã chèn ô nghỉ kết z tường minh (| z8 |]), cộng đúng phần ô nghỉ (tối đa +2.4s) vào plan.duration để tiếng ngân vang hết tự nhiên
+        # Giữ plan.duration khớp seg_dur (+ tail_pad nếu cần) và trần ngầm +3.0s để tiếng ngân vang hết tự nhiên!
         tail_pad = max(-1.5, min(2.0, float(params.get("tail_pad", 0.0))))
-        rest_extra = round(min(2.4, float(abc_info.get("ending_rest_sec", 0.0))), 1) if abc_info.get("ending_rest_added") else 0.0
-        gen_dur = round(max(2.0, min(600.0, seg_dur + rest_extra + tail_pad)), 1)
+        gen_dur = round(max(2.0, min(600.0, seg_dur + tail_pad)), 1)
         job["stage"] = f"2/3 ACE Music V1 Flash đang hát Đoạn {seg_idx} ({gen_dur:.1f}s)..."
         job["progress"] = 42
-        rest_txt = f" + ô nghỉ kết {rest_extra:.1f}s" if rest_extra > 0 else ""
         job["logs"].append(
-            f"🎯 Thời lượng sinh Đoạn {seg_idx}: gốc {seg_dur:.1f}s{rest_txt} + đệm đuôi {tail_pad:+.1f}s → {gen_dur:.1f}s"
+            f"🎯 Thời lượng sinh Đoạn {seg_idx}: gốc {seg_dur:.1f}s + đệm đuôi {tail_pad:+.1f}s → {gen_dur:.1f}s"
         )
         caption = format_caption(params["style_preset"], params.get("custom_prompt", ""), is_vietnamese=True)
         seed_raw = str(params.get("seed_choice", "random"))
@@ -2436,7 +2437,7 @@ async def run_generate_segment_job(job_id: str, params: Dict[str, Any]) -> None:
             score_octaves=int(params.get("score_octaves", 0)),
             lock_caption=True,
             sampling_preset=str(params.get("sampling_preset", "strict")),
-            grace_sec=2.0 if rest_extra > 0 else 3.0,
+            grace_sec=3.0,
             job=job,
         )
 
