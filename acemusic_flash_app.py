@@ -1380,15 +1380,20 @@ def detect_vocal_segments(
 
 
 async def run_whisper_on_vocals(vocals_wav: Path, out_json: Path, log_list: List[str]) -> List[Dict[str, Any]]:
-    """Chạy faster-whisper trong subprocess riêng (tự xả 100% VRAM) để hiện lời gốc theo mốc giây."""
+    """Chạy faster-whisper trong subprocess riêng (tự xả 100% VRAM), giải mã bằng ffmpeg để không phụ thuộc PyAV."""
     helper = (
-        "import json, sys\n"
-        "from faster_whisper import WhisperModel\n"
+        "import json, subprocess, sys\n"
+        "import numpy as np\n"
         "import torch\n"
+        "from faster_whisper import WhisperModel\n"
+        "raw = subprocess.check_output([\n"
+        "    'ffmpeg', '-y', '-i', sys.argv[1], '-ar', '16000', '-ac', '1', '-f', 'f32le', '-'\n"
+        "], stderr=subprocess.DEVNULL)\n"
+        "audio = np.frombuffer(raw, dtype=np.float32).copy()\n"
         "dev = 'cuda' if torch.cuda.is_available() else 'cpu'\n"
         "ct = 'float16' if dev == 'cuda' else 'int8'\n"
         "m = WhisperModel('small', device=dev, compute_type=ct)\n"
-        "segs, info = m.transcribe(sys.argv[1], vad_filter=True, beam_size=3)\n"
+        "segs, info = m.transcribe(audio, vad_filter=True, beam_size=3)\n"
         "out = {'language': info.language, 'lines': [{'start': round(s.start, 2), 'end': round(s.end, 2), 'text': s.text.strip()} for s in segs if s.text.strip()]}\n"
         "open(sys.argv[2], 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=False, indent=2))\n"
     )
@@ -1905,4 +1910,54 @@ async def api_segments_assemble(
             {"project_id": project_id, "assemble_mode": assemble_mode, "vocal_db": vocal_db, "beat_db": beat_db},
         )
     )
+    return JSONResponse({"ok": True, "job_id": job_id})
+
+
+async def run_whisper_project_job(job_id: str, pid: str) -> None:
+    job = JOBS[job_id]
+    proj_dir = SEG_PROJECTS_DIR / Path(pid).name
+    try:
+        proj = load_seg_project(pid)
+        vocals_wav = proj_dir / "vocals.wav"
+        if not vocals_wav.is_file():
+            raise RuntimeError("Không tìm thấy vocals.wav của dự án.")
+        job["stage"] = "Đang chạy Whisper nhận diện lời gốc..."
+        job["progress"] = 35
+        w_lines = await run_whisper_on_vocals(vocals_wav, proj_dir / "whisper.json", job["logs"])
+        if not w_lines:
+            raise RuntimeError("Whisper không trích xuất được lời gốc.")
+        for seg in proj["segments"]:
+            seg["orig_lines"] = []
+        for wl in w_lines:
+            mid_t = (wl["start"] + wl["end"]) * 0.5
+            for seg in proj["segments"]:
+                if seg["start"] - 0.5 <= mid_t <= seg["end"] + 0.5:
+                    seg["orig_lines"].append(f"[{_fmt_mmss(wl['start'])}] {wl['text']}")
+                    break
+        save_seg_project(pid, proj)
+        job["result"] = proj
+        job["progress"] = 100
+        job["stage"] = "✅ Đã chép xong lời gốc cho tất cả các đoạn!"
+        job["status"] = "done"
+    except Exception as e:
+        job["status"] = "error"
+        job["error"] = str(e)
+        job["logs"].append(f"❌ Lỗi Whisper: {e}")
+    finally:
+        free_memory()
+
+
+@app.post("/api/segments/whisper")
+async def api_segments_whisper(project_id: str = Form(...)) -> JSONResponse:
+    job_id = f"{time.strftime('%H%M%S')}_{uuid.uuid4().hex[:6]}"
+    JOBS[job_id] = {
+        "id": job_id,
+        "status": "running",
+        "stage": "Đang khởi chạy Whisper...",
+        "progress": 10,
+        "logs": [f"[{time.strftime('%H:%M:%S')}] Nhận diện lại lời gốc cho dự án {project_id}..."],
+        "result": None,
+        "error": None,
+    }
+    asyncio.create_task(run_whisper_project_job(job_id, project_id))
     return JSONResponse({"ok": True, "job_id": job_id})
